@@ -26,6 +26,7 @@ var is_host: bool:
 
 
 func _ready() -> void:
+	get_viewport().msaa_3d = Viewport.MSAA_2X if Arena.quality >= 2 else Viewport.MSAA_DISABLED
 	waypoints = Arena.build(self)
 	_build_sounds()
 	for s in setup:
@@ -37,6 +38,14 @@ func _ready() -> void:
 	layer.add_child(hud)
 	hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+
+func _process(delta: float) -> void:
+	var t := Time.get_ticks_msec() / 1000.0
+	for f in get_tree().get_nodes_in_group("flag"):
+		f.rotation.y = sin(t * 1.7 + f.position.x) * 0.22
+	if Arena.cloud_mat != null:
+		Arena.cloud_mat.uv1_offset.x += delta * 0.0015
 
 
 func _exit_tree() -> void:
@@ -172,7 +181,7 @@ func on_fire(aid: int, from: Vector3, to: Vector3, w: int, hit_aid: int, dmg: in
 	var a: Actor = actors.get(aid)
 	if a == null or not a.alive or match_over:
 		return
-	bc("fx_fire", [aid, from, to, w])
+	bc("fx_fire", [aid, from, to, w, hit_aid >= 0])
 	if hit_aid >= 0:
 		apply_damage(hit_aid, dmg, aid, head)
 
@@ -203,13 +212,26 @@ func _respawn_later(vid: int) -> void:
 
 
 @rpc("any_peer", "call_remote", "unreliable")
-func fx_fire(aid: int, from: Vector3, to: Vector3, w: int) -> void:
+func fx_fire(aid: int, from: Vector3, to: Vector3, w: int, hit: bool) -> void:
 	var a: Actor = actors.get(aid)
 	if a != null:
 		a.show_flash()
-	_tracer(from, to, Color(1.0, 0.9, 0.5))
-	_spark(to)
-	var names := ["pistol", "rifle", "sniper"]
+	if w != 3:
+		_tracer(from, to, Color(1.0, 0.9, 0.5))
+	if Arena.quality >= 2 and w != 3:
+		var ml := OmniLight3D.new()
+		ml.light_color = Color(1.0, 0.8, 0.45)
+		ml.light_energy = 3.0
+		ml.omni_range = 9.0
+		add_child(ml)
+		ml.global_position = from
+		get_tree().create_timer(0.06).timeout.connect(ml.queue_free)
+	if hit:
+		_puff(to, Color(0.8, 0.05, 0.05), 10, 3.5)
+	elif w != 3:
+		_spark(to)
+		_puff(to, Color(0.72, 0.64, 0.5), 6, 2.5)
+	var names := ["pistol", "rifle", "sniper", "knife"]
 	play_sound(names[w], from, 0.0 if w != 2 else 4.0)
 
 
@@ -279,12 +301,42 @@ func _tracer(a: Vector3, b: Vector3, c: Color) -> void:
 	var mat := StandardMaterial3D.new()
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat.albedo_color = c
+	mat.emission_enabled = true
+	mat.emission = c
+	mat.emission_energy_multiplier = 5.0
 	m.material_override = mat
 	add_child(m)
 	m.global_position = (a + b) * 0.5
 	var up := Vector3.UP if absf((b - a).normalized().y) < 0.99 else Vector3.RIGHT
 	m.look_at(b, up)
 	get_tree().create_timer(0.07).timeout.connect(m.queue_free)
+
+
+func _puff(p: Vector3, c: Color, n: int, speed: float) -> void:
+	var pt := CPUParticles3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 0.035
+	sm.height = 0.07
+	sm.radial_segments = 4
+	sm.rings = 2
+	pt.mesh = sm
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = c
+	pt.material_override = mat
+	pt.amount = n
+	pt.lifetime = 0.45
+	pt.one_shot = true
+	pt.explosiveness = 1.0
+	pt.direction = Vector3.UP
+	pt.spread = 75.0
+	pt.initial_velocity_min = speed * 0.4
+	pt.initial_velocity_max = speed
+	pt.gravity = Vector3(0, -9.0, 0)
+	add_child(pt)
+	pt.global_position = p
+	pt.emitting = true
+	get_tree().create_timer(1.0).timeout.connect(pt.queue_free)
 
 
 func _spark(p: Vector3) -> void:
@@ -340,7 +392,9 @@ func _build_sounds() -> void:
 	sounds["pistol"] = _synth(0.14, 220.0, 0.7, 28.0)
 	sounds["rifle"] = _synth(0.12, 140.0, 0.8, 32.0)
 	sounds["sniper"] = _synth(0.45, 70.0, 0.85, 8.0)
+	sounds["knife"] = _synth(0.12, 520.0, 0.65, 26.0)
 	sounds["reload"] = _synth(0.08, 900.0, 0.3, 40.0)
 	sounds["hit"] = _synth(0.07, 1400.0, 0.1, 45.0)
 	sounds["hurt"] = _synth(0.15, 180.0, 0.4, 20.0)
+	sounds["step"] = _synth(0.07, 110.0, 0.7, 55.0)
 	sounds["death"] = _synth(0.35, 160.0, 0.3, 9.0)

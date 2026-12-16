@@ -9,6 +9,7 @@ var main_box: VBoxContainer
 var lobby_box: VBoxContainer
 var lobby_label: Label
 var start_btn: Button
+var gfx_btn: Button
 var ip_edit: LineEdit
 var status: Label
 var preview_holder: Node3D
@@ -48,6 +49,8 @@ func _btn(txt: String, col: Color, cb: Callable, h := 60) -> Button:
 	sb.set_corner_radius_all(14)
 	sb.content_margin_left = 14
 	sb.content_margin_right = 14
+	sb.border_width_bottom = 4
+	sb.border_color = col.darkened(0.45)
 	var sp: StyleBoxFlat = sb.duplicate()
 	sp.bg_color = col.lightened(0.25)
 	b.add_theme_stylebox_override("normal", sb)
@@ -64,6 +67,9 @@ func _lbl(t: String, size: int, col := Color.WHITE) -> Label:
 	l.add_theme_font_size_override("font_size", size)
 	l.add_theme_color_override("font_color", col)
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.6))
+	l.add_theme_constant_override("shadow_offset_x", 2)
+	l.add_theme_constant_override("shadow_offset_y", 2)
 	return l
 
 
@@ -71,15 +77,27 @@ func _build_menu() -> void:
 	menu_root = Control.new()
 	menu_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	ui.add_child(menu_root)
-	var bg := ColorRect.new()
-	bg.color = Color(0.05, 0.07, 0.1)
+	var bg := TextureRect.new()
+	var bgr := Gradient.new()
+	bgr.offsets = PackedFloat32Array([0.0, 0.5, 1.0])
+	bgr.colors = PackedColorArray([Color(0.22, 0.11, 0.05), Color(0.05, 0.07, 0.11), Color(0.02, 0.03, 0.05)])
+	var bgt := GradientTexture2D.new()
+	bgt.gradient = bgr
+	bgt.fill_from = Vector2(0, 0.2)
+	bgt.fill_to = Vector2(1, 0.9)
+	bg.texture = bgt
+	bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	bg.stretch_mode = TextureRect.STRETCH_SCALE
 	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	menu_root.add_child(bg)
-	var strip := ColorRect.new()
-	strip.color = Color(1.0, 0.45, 0.1, 0.12)
-	strip.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	strip.anchor_right = 0.4
-	menu_root.add_child(strip)
+	var logo := TextureRect.new()
+	logo.texture = load("res://icon.png")
+	logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	logo.custom_minimum_size = Vector2(420, 420)
+	logo.modulate = Color(1, 1, 1, 0.07)
+	logo.position = Vector2(-60, 330)
+	logo.size = Vector2(420, 420)
+	menu_root.add_child(logo)
 	var mc := MarginContainer.new()
 	mc.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	for k in ["left", "right"]:
@@ -121,6 +139,25 @@ func _build_menu() -> void:
 	var we := WorldEnvironment.new()
 	we.environment = env
 	sv.add_child(we)
+	var rim := OmniLight3D.new()
+	rim.position = Vector3(-2.0, 2.0, -2.0)
+	rim.light_color = Color(1.0, 0.55, 0.2)
+	rim.light_energy = 3.0
+	rim.omni_range = 8.0
+	sv.add_child(rim)
+	var disc := MeshInstance3D.new()
+	var dm := CylinderMesh.new()
+	dm.top_radius = 0.9
+	dm.bottom_radius = 0.95
+	dm.height = 0.05
+	disc.mesh = dm
+	var dmat := StandardMaterial3D.new()
+	dmat.albedo_color = Color(0.12, 0.13, 0.16)
+	dmat.metallic = 0.7
+	dmat.roughness = 0.35
+	disc.material_override = dmat
+	disc.position.y = -0.03
+	sv.add_child(disc)
 	preview_holder = Node3D.new()
 	sv.add_child(preview_holder)
 	var chars := HBoxContainer.new()
@@ -142,9 +179,19 @@ func _build_menu() -> void:
 	_set_char(0)
 
 	# o'ng ustun
+	var panel := PanelContainer.new()
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var psb := StyleBoxFlat.new()
+	psb.bg_color = Color(0.06, 0.08, 0.12, 0.88)
+	psb.set_corner_radius_all(22)
+	psb.set_border_width_all(2)
+	psb.border_color = Color(1, 1, 1, 0.1)
+	psb.set_content_margin_all(22)
+	panel.add_theme_stylebox_override("panel", psb)
+	hb.add_child(panel)
 	var right := VBoxContainer.new()
 	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	hb.add_child(right)
+	panel.add_child(right)
 	main_box = VBoxContainer.new()
 	main_box.add_theme_constant_override("separation", 10)
 	right.add_child(main_box)
@@ -152,6 +199,9 @@ func _build_menu() -> void:
 	main_box.add_child(_btn("BOTLARGA QARSHI  (5v5, oflayn)", Color(0.15, 0.55, 0.25), _start_offline))
 	main_box.add_child(_btn("HOTSPOT SERVER  5v5  (10 tagacha odam + botlar)", Color(0.8, 0.35, 0.1), func(): _host("5v5")))
 	main_box.add_child(_btn("HOTSPOT SERVER  1 ga 1", Color(0.7, 0.2, 0.2), func(): _host("1v1")))
+	gfx_btn = _btn("", Color(0.3, 0.3, 0.38), _cycle_gfx, 46)
+	main_box.add_child(gfx_btn)
+	_update_gfx()
 	main_box.add_child(HSeparator.new())
 	main_box.add_child(_lbl("HOTSPOT / WI-FI ORQALI ULANISH", 20, Color(0.6, 0.7, 0.8)))
 	main_box.add_child(_lbl("Bir telefon hotspot yoqib SERVER ochadi. Ikkinchisi shu hotspotga ulanadi va server avtomatik topiladi (yoki IP kiriting).", 16, Color(0.75, 0.78, 0.82)))
@@ -174,6 +224,15 @@ func _build_menu() -> void:
 	start_btn = _btn("O'YINNI BOSHLASH", Color(0.15, 0.6, 0.25), _on_start, 70)
 	lobby_box.add_child(start_btn)
 	lobby_box.add_child(_btn("BEKOR QILISH", Color(0.5, 0.2, 0.2), func(): back_to_menu("")))
+
+
+func _cycle_gfx() -> void:
+	Arena.quality = (Arena.quality + 2) % 3
+	_update_gfx()
+
+
+func _update_gfx() -> void:
+	gfx_btn.text = "GRAFIKA: " + ["PAST (tez)", "O'RTA (soyalar)", "YUQORI (soya + silliqlash + yorug'lik)"][Arena.quality]
 
 
 func _set_char(i: int) -> void:
@@ -372,7 +431,7 @@ func launch(setup: Array, m: String) -> void:
 	g.name = "Game"
 	g.setup = setup
 	g.mode = m
-	g.my_peer = multiplayer.get_unique_id()
+	g.my_peer = multiplayer.get_unique_id() if multiplayer.has_multiplayer_peer() else 1
 	g.net_on = multiplayer.multiplayer_peer is ENetMultiplayerPeer
 	g.exit_requested.connect(func(): back_to_menu(""))
 	add_child(g)

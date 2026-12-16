@@ -11,6 +11,7 @@ const W := [
 	{"name": "TAPANCHA", "dmg": 24, "rate": 0.26, "mag": 12, "reload": 1.3, "spread": 0.012, "auto": false, "range": 90.0},
 	{"name": "AVTOMAT", "dmg": 17, "rate": 0.095, "mag": 30, "reload": 1.9, "spread": 0.02, "auto": true, "range": 120.0},
 	{"name": "SNAYPER", "dmg": 95, "rate": 1.1, "mag": 5, "reload": 2.5, "spread": 0.05, "auto": false, "range": 300.0},
+	{"name": "PICHOQ", "dmg": 55, "rate": 0.45, "mag": 9999, "reload": 0.0, "spread": 0.0, "auto": false, "range": 2.4},
 ]
 
 var game
@@ -24,7 +25,7 @@ var hp := 100
 var max_hp := 100
 var alive := true
 var wpn := 1
-var ammo: Array = [12, 30, 5]
+var ammo: Array = [12, 30, 5, 9999]
 var reload_t := 0.0
 var fire_cd := 0.0
 var yaw := 0.0
@@ -34,8 +35,14 @@ var cam: Camera3D
 var col: CollisionShape3D
 var view_gun: Node3D
 var view_holder: Node3D
-var view_flash: MeshInstance3D
-var third_flash: MeshInstance3D
+var view_lhand: Node3D
+var view_lrest := Vector3.ZERO
+var knife_idle := 0.0
+var lhand_hide := 0.0
+var draw_t := 0.0
+var idle_phase := 0.0
+var view_flash: Node3D
+var third_flash: Node3D
 var net_pos := Vector3.ZERO
 var net_yaw := 0.0
 var net_pitch := 0.0
@@ -48,6 +55,8 @@ var kick := 0.0
 var inv_t := 0.0
 var last_fired_t := -10.0
 var display_name := ""
+var step_t := 0.0
+var tag: Label3D
 
 # AI
 var ai_target: Actor = null
@@ -65,83 +74,279 @@ var ai_turn_t := 0.0
 
 
 # ---------------------------------------------------------------- build
-static func _mat(c: Color, unshaded := false) -> StandardMaterial3D:
+static var _camo: ImageTexture
+static var _ripstop: ImageTexture
+
+
+static func _camo_tex() -> ImageTexture:
+	if _camo != null:
+		return _camo
+	var n := FastNoiseLite.new()
+	n.seed = 11
+	n.frequency = 0.05
+	n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	var img := Image.create(128, 128, false, Image.FORMAT_RGB8)
+	var c1 := Color(0.3, 0.36, 0.22)
+	var c2 := Color(0.19, 0.25, 0.15)
+	var c3 := Color(0.44, 0.4, 0.26)
+	var c4 := Color(0.1, 0.12, 0.09)
+	for y in 128:
+		for x in 128:
+			var v := n.get_noise_2d(x, y)
+			var v2 := n.get_noise_2d(x + 200, y + 200)
+			var c := c1
+			if v > 0.22:
+				c = c2
+			elif v < -0.22:
+				c = c3
+			if v2 > 0.42:
+				c = c4
+			img.set_pixel(x, y, c)
+	img.generate_mipmaps()
+	_camo = ImageTexture.create_from_image(img)
+	return _camo
+
+
+static func _ripstop_tex() -> ImageTexture:
+	if _ripstop != null:
+		return _ripstop
+	var img := Image.create(64, 64, false, Image.FORMAT_RGB8)
+	for y in 64:
+		for x in 64:
+			var v := 0.9 + (0.1 if (x + y) % 2 == 0 else 0.0)
+			if x % 8 == 0 or y % 8 == 0:
+				v *= 0.82
+			img.set_pixel(x, y, Color(0.22 * v, 0.25 * v, 0.31 * v))
+	img.generate_mipmaps()
+	_ripstop = ImageTexture.create_from_image(img)
+	return _ripstop
+
+
+static func _mat(c: Color, unshaded := false, rough := 0.85, metal := 0.0) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.albedo_color = c
-	m.roughness = 0.85
+	m.roughness = rough
+	m.metallic = metal
 	if unshaded:
 		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	return m
 
 
-static func _box(parent: Node, size: Vector3, pos: Vector3, c: Color) -> MeshInstance3D:
+static func _tmat(tex: Texture2D, tint := Color.WHITE) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_texture = tex
+	m.albedo_color = tint
+	m.uv1_triplanar = true
+	m.uv1_scale = Vector3.ONE * 2.2
+	m.roughness = 0.9
+	return m
+
+
+static func _pm(c) -> Material:
+	if c is Material:
+		return c
+	return _mat(c)
+
+
+static func _box(parent: Node, size: Vector3, pos: Vector3, c) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	var bm := BoxMesh.new()
 	bm.size = size
 	mi.mesh = bm
-	mi.material_override = _mat(c)
+	mi.material_override = _pm(c)
 	mi.position = pos
 	parent.add_child(mi)
 	return mi
 
 
-static func _ball(parent: Node, r: float, pos: Vector3, c: Color, sy := 1.0) -> MeshInstance3D:
+static func _ball(parent: Node, r: float, pos: Vector3, c, sy := 1.0) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	var sm := SphereMesh.new()
 	sm.radius = r
 	sm.height = r * 2.0
-	sm.radial_segments = 12
-	sm.rings = 6
+	sm.radial_segments = 14
+	sm.rings = 8
 	mi.mesh = sm
-	mi.material_override = _mat(c)
+	mi.material_override = _pm(c)
 	mi.position = pos
 	mi.scale = Vector3(1, sy, 1)
 	parent.add_child(mi)
 	return mi
 
 
+static func _cyl(parent: Node, r: float, h: float, pos: Vector3, c, rot := Vector3.ZERO) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = r
+	cm.bottom_radius = r
+	cm.height = h
+	cm.radial_segments = 10
+	mi.mesh = cm
+	mi.material_override = _pm(c)
+	mi.position = pos
+	mi.rotation = rot
+	parent.add_child(mi)
+	return mi
+
+
+static func _limb(parent: Node, a: Vector3, b: Vector3, r: float, c) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var cm := CapsuleMesh.new()
+	cm.radius = r
+	cm.height = a.distance_to(b) + 2.0 * r
+	cm.radial_segments = 10
+	cm.rings = 3
+	mi.mesh = cm
+	mi.material_override = _pm(c)
+	var y := (b - a).normalized()
+	var x := y.cross(Vector3.FORWARD)
+	if x.length() < 0.01:
+		x = y.cross(Vector3.RIGHT)
+	x = x.normalized()
+	var z := x.cross(y).normalized()
+	mi.transform = Transform3D(Basis(x, y, z), (a + b) * 0.5)
+	parent.add_child(mi)
+	return mi
+
+
+const KNIFE_POS := Vector3(0.0, 0.0, -0.1)
+const KNIFE_ROT := Vector3(1.0, 0.3, -0.25)
+const WPN_SRC := ["Glock_17", "AK-47", "Derya_MK12", "Kabar_1250"]
+const WPN_LEN := [0.30, 0.95, 1.15, 0.42]
+const WPN_REAR := [0.38, 0.28, 0.25, 0.3]
+const WPN_FY := [0.03, 0.035, 0.04, 0.0]
+static var _wscene: PackedScene
+static var _wcache := {}
+
+
+static func _mesh_aabb(n: Node, xf: Transform3D) -> Variant:
+	var acc = null
+	for c in n.get_children():
+		if c is Node3D:
+			var t: Transform3D = xf * c.transform
+			if c is MeshInstance3D and c.mesh != null:
+				var a: AABB = t * c.mesh.get_aabb()
+				acc = a if acc == null else acc.merge(a)
+			var sub = _mesh_aabb(c, t)
+			if sub != null:
+				acc = sub if acc == null else acc.merge(sub)
+	return acc
+
+
+# GLB paketidan qurol modeli. Qaytadi: {node, tip, fy} yoki null
+static func _weapon_model(w: int) -> Variant:
+	if _wcache.has(w):
+		var c: Dictionary = _wcache[w]
+		return {"node": (c.tpl as Node3D).duplicate(), "tip": c.tip, "fy": c.fy}
+	if _wscene == null:
+		_wscene = load("res://models/weapons.glb") as PackedScene
+	if _wscene == null:
+		_wcache[w] = null
+		return null
+	var inst: Node = _wscene.instantiate()
+	var src: Node3D = inst.find_child(WPN_SRC[w], true, false)
+	if src == null:
+		inst.free()
+		return null
+	var wn: Node3D = src.duplicate()
+	inst.free()
+	wn.transform = Transform3D.IDENTITY
+	var bb = _mesh_aabb(wn, Transform3D.IDENTITY)
+	if bb == null:
+		return null
+	var box: AABB = bb
+	# FBX (Z-up) -> Y-up: (x,y,z) -> (x,z,-y); keyin nayma-nay -Z ga buramiz
+	var fix := Basis(Vector3.UP, PI * 0.5) * Basis(Vector3.RIGHT, -PI * 0.5)
+	var k: float = float(WPN_LEN[w]) / box.size.x
+	var ctr := box.get_center()
+	var tpl := Node3D.new()
+	var pivot := Node3D.new()
+	tpl.add_child(pivot)
+	pivot.add_child(wn)
+	wn.position = -ctr
+	pivot.basis = fix.scaled(Vector3.ONE * k)
+	var ln: float = WPN_LEN[w]
+	var sh: float = -(0.5 - float(WPN_REAR[w])) * ln
+	pivot.position = Vector3(0, 0, sh)
+	var tipz := -ln * 0.5 + sh
+	var fyv: float = WPN_FY[w]
+	if w == 3:
+		tpl.position = KNIFE_POS
+		tpl.rotation = KNIFE_ROT
+	_wcache[w] = {"tpl": tpl, "tip": tipz - 0.03, "fy": fyv}
+	return {"node": tpl.duplicate(), "tip": tipz - 0.03, "fy": fyv}
+
+
 static func make_gun(w: int) -> Node3D:
 	var g := Node3D.new()
-	var dark := Color(0.12, 0.12, 0.14)
-	var metal := Color(0.32, 0.32, 0.36)
-	var wood := Color(0.38, 0.23, 0.12)
+	var dark := _mat(Color(0.1, 0.1, 0.12), false, 0.5, 0.4)
+	var metal := _mat(Color(0.38, 0.4, 0.44), false, 0.35, 0.8)
+	var wood := _mat(Color(0.4, 0.24, 0.12), false, 0.7)
 	var tip := 0.0
-	match w:
-		0:
-			_box(g, Vector3(0.05, 0.07, 0.22), Vector3(0, 0.02, -0.1), metal)
-			_box(g, Vector3(0.045, 0.13, 0.06), Vector3(0, -0.07, 0.0), dark)
-			tip = -0.23
-		1:
-			_box(g, Vector3(0.07, 0.1, 0.5), Vector3(0, 0, -0.25), dark)
-			_box(g, Vector3(0.03, 0.03, 0.3), Vector3(0, 0.01, -0.62), metal)
-			_box(g, Vector3(0.05, 0.17, 0.09), Vector3(0, -0.12, -0.3), metal)
-			_box(g, Vector3(0.06, 0.11, 0.22), Vector3(0, -0.01, 0.12), wood)
-			_box(g, Vector3(0.03, 0.04, 0.08), Vector3(0, 0.07, -0.2), dark)
-			tip = -0.78
-		2:
-			_box(g, Vector3(0.06, 0.09, 0.7), Vector3(0, 0, -0.35), dark)
-			_box(g, Vector3(0.025, 0.025, 0.5), Vector3(0, 0.01, -0.95), metal)
-			var scope := MeshInstance3D.new()
-			var cm := CylinderMesh.new()
-			cm.top_radius = 0.035
-			cm.bottom_radius = 0.035
-			cm.height = 0.32
-			scope.mesh = cm
-			scope.rotation.x = PI / 2.0
-			scope.position = Vector3(0, 0.095, -0.35)
-			scope.material_override = _mat(Color(0.05, 0.05, 0.06))
-			g.add_child(scope)
-			_box(g, Vector3(0.06, 0.12, 0.3), Vector3(0, -0.01, 0.2), wood)
-			_box(g, Vector3(0.04, 0.14, 0.07), Vector3(0, -0.11, -0.2), metal)
-			tip = -1.22
-	var fl := MeshInstance3D.new()
+	var fy := 0.0
+	var wm = _weapon_model(w)
+	if wm != null:
+		g.add_child(wm.node)
+		tip = wm.tip
+		fy = wm.fy
+	elif w == 0:
+		_box(g, Vector3(0.05, 0.065, 0.24), Vector3(0, 0.03, -0.1), metal)
+		_box(g, Vector3(0.048, 0.03, 0.24), Vector3(0, 0.07, -0.1), dark)
+		_box(g, Vector3(0.045, 0.14, 0.06), Vector3(0, -0.07, 0.0), dark).rotation.x = 0.15
+		_box(g, Vector3(0.012, 0.035, 0.02), Vector3(0, 0.1, 0.0), dark)
+		_cyl(g, 0.012, 0.06, Vector3(0, 0.035, -0.23), dark, Vector3(PI / 2.0, 0, 0))
+		tip = -0.27
+	elif w == 1:
+		_box(g, Vector3(0.07, 0.1, 0.5), Vector3(0, 0, -0.25), dark)
+		_box(g, Vector3(0.05, 0.04, 0.34), Vector3(0, 0.07, -0.28), metal)
+		_cyl(g, 0.014, 0.34, Vector3(0, 0.01, -0.66), metal, Vector3(PI / 2.0, 0, 0))
+		_cyl(g, 0.022, 0.08, Vector3(0, 0.01, -0.84), dark, Vector3(PI / 2.0, 0, 0))
+		_box(g, Vector3(0.05, 0.17, 0.085), Vector3(0, -0.13, -0.3), metal).rotation.x = -0.15
+		_box(g, Vector3(0.05, 0.12, 0.06), Vector3(0, -0.09, -0.05), dark)
+		_box(g, Vector3(0.06, 0.11, 0.22), Vector3(0, -0.01, 0.12), wood)
+		_box(g, Vector3(0.012, 0.04, 0.02), Vector3(0, 0.115, -0.05), dark)
+		_box(g, Vector3(0.012, 0.035, 0.02), Vector3(0, 0.115, -0.5), dark)
+		tip = -0.9
+	elif w == 2:
+		_box(g, Vector3(0.06, 0.09, 0.7), Vector3(0, 0, -0.35), dark)
+		_cyl(g, 0.014, 0.55, Vector3(0, 0.01, -0.95), metal, Vector3(PI / 2.0, 0, 0))
+		_cyl(g, 0.024, 0.1, Vector3(0, 0.01, -1.22), dark, Vector3(PI / 2.0, 0, 0))
+		var scope := _cyl(g, 0.035, 0.34, Vector3(0, 0.1, -0.35), dark, Vector3(PI / 2.0, 0, 0))
+		_cyl(g, 0.045, 0.06, Vector3(0, 0.1, -0.54), dark, Vector3(PI / 2.0, 0, 0))
+		_cyl(g, 0.045, 0.06, Vector3(0, 0.1, -0.16), dark, Vector3(PI / 2.0, 0, 0))
+		_box(g, Vector3(0.025, 0.05, 0.03), Vector3(0, 0.06, -0.25), metal)
+		_box(g, Vector3(0.025, 0.05, 0.03), Vector3(0, 0.06, -0.45), metal)
+		_box(g, Vector3(0.06, 0.12, 0.3), Vector3(0, -0.01, 0.2), wood)
+		_box(g, Vector3(0.04, 0.14, 0.07), Vector3(0, -0.11, -0.2), metal)
+		scope.name = "scope"
+		tip = -1.3
+	var fl := Node3D.new()
+	var core := MeshInstance3D.new()
 	var sm := SphereMesh.new()
-	sm.radius = 0.07
-	sm.height = 0.14
-	fl.mesh = sm
-	fl.material_override = _mat(Color(1.0, 0.85, 0.3), true)
-	fl.position = Vector3(0, 0, tip)
+	sm.radius = 0.06
+	sm.height = 0.12
+	sm.radial_segments = 8
+	sm.rings = 4
+	core.mesh = sm
+	core.material_override = _mat(Color(1.0, 0.9, 0.5), true)
+	fl.add_child(core)
+	var cone := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 0.0
+	cm.bottom_radius = 0.05
+	cm.height = 0.3
+	cm.radial_segments = 6
+	cone.mesh = cm
+	cone.rotation.x = -PI / 2.0
+	cone.position = Vector3(0, 0, -0.16)
+	cone.material_override = _mat(Color(1.0, 0.6, 0.2), true)
+	fl.add_child(cone)
+	fl.position = Vector3(0, fy, tip)
 	fl.visible = false
+	if w == 3:
+		fl.free()
+		fl = Node3D.new()
+		fl.visible = false
 	g.add_child(fl)
 	g.set_meta("flash", fl)
 	return g
@@ -150,46 +355,121 @@ static func make_gun(w: int) -> Node3D:
 static func build_model(cid: int, tm: int) -> Node3D:
 	var root := Node3D.new()
 	var sc: float = CHARS[cid].scale
-	var skin := Color(0.86, 0.68, 0.55)
-	var cloth := Color(0.25, 0.32, 0.22) if cid == 0 else Color(0.3, 0.3, 0.36)
 	var tc: Color = TEAM_COL[tm]
-	var wide := 1.2 if cid == 0 else 0.88
+	var skin := Color(0.87, 0.69, 0.56) if cid == 0 else Color(0.76, 0.58, 0.44)
+	var wide := 1.15 if cid == 0 else 0.9
+	var cloth: Material = _tmat(_camo_tex()) if cid == 0 else _tmat(_ripstop_tex())
+	var dark := _mat(Color(0.09, 0.09, 0.11), false, 0.7)
+	var vest := _mat(Color(0.17, 0.19, 0.15) if cid == 0 else Color(0.11, 0.12, 0.15), false, 0.6)
+	var teamm := _mat(tc, false, 0.5)
+	var skinm := _mat(skin, false, 0.8)
+	var glove := _mat(Color(0.07, 0.07, 0.08), false, 0.9)
+	var lens := _mat(Color(0.35, 0.85, 0.95), true)
 	var legs: Array = []
 	for sx in [-1.0, 1.0]:
 		var piv := Node3D.new()
-		piv.position = Vector3(sx * 0.15 * wide, 0.9, 0)
+		piv.position = Vector3(sx * 0.14 * wide, 0.93, 0)
 		root.add_child(piv)
-		_box(piv, Vector3(0.2 * wide, 0.86, 0.22), Vector3(0, -0.43, 0), cloth.darkened(0.25))
-		_box(piv, Vector3(0.22 * wide, 0.12, 0.3), Vector3(0, -0.84, -0.03), Color(0.08, 0.08, 0.08))
+		_limb(piv, Vector3(0, -0.06, 0), Vector3(0, -0.76, 0), 0.088 * wide, cloth)
+		_box(piv, Vector3(0.13 * wide, 0.12, 0.07), Vector3(0, -0.44, -0.08), vest)
+		_box(piv, Vector3(0.15 * wide, 0.14, 0.31), Vector3(0, -0.84, -0.05), dark)
 		legs.append(piv)
-	_box(root, Vector3(0.52 * wide, 0.62, 0.3), Vector3(0, 1.2, 0), cloth)
-	_box(root, Vector3(0.56 * wide, 0.28, 0.34), Vector3(0, 1.3, 0), tc)
-	var head := Node3D.new()
-	head.position = Vector3(0, 1.62, 0)
-	root.add_child(head)
-	_ball(head, 0.15, Vector3.ZERO, skin)
+	_box(root, Vector3(0.46 * wide, 0.12, 0.27), Vector3(0, 0.97, 0), dark)
+	_box(root, Vector3(0.1, 0.13, 0.08), Vector3(0.27 * wide, 0.92, 0.02), vest)
+	_box(root, Vector3(0.1, 0.13, 0.08), Vector3(-0.27 * wide, 0.92, 0.02), vest)
+	var torso := _limb(root, Vector3(0, 1.12, 0), Vector3(0, 1.38, 0), 0.17, cloth)
+	torso.scale = Vector3(1.35 * wide, 1.0, 0.95)
+	_box(root, Vector3(0.5 * wide, 0.42, 0.32), Vector3(0, 1.28, 0), vest)
+	_box(root, Vector3(0.3 * wide, 0.22, 0.03), Vector3(0, 1.31, -0.17), dark)
+	_box(root, Vector3(0.13, 0.07, 0.02), Vector3(-0.15 * wide, 1.42, -0.17), teamm)
+	for px in [-0.15, 0.0, 0.15]:
+		_box(root, Vector3(0.1, 0.13, 0.06), Vector3(px * wide, 1.12, -0.19), dark)
+	_box(root, Vector3(0.14, 0.1, 0.12), Vector3(0, 1.5, 0), skinm)
 	if cid == 0:
-		_ball(head, 0.185, Vector3(0, 0.05, 0), Color(0.2, 0.27, 0.18), 0.75)
-		_box(head, Vector3(0.1, 0.05, 0.1), Vector3(0, 0.16, 0), Color(0.15, 0.2, 0.13))
+		for sx2 in [-1.0, 1.0]:
+			_ball(root, 0.13, Vector3(sx2 * 0.3 * wide, 1.47, 0), vest, 0.7)
+			_ball(root, 0.1, Vector3(sx2 * 0.3 * wide, 1.5, 0), teamm, 0.4)
+		_box(root, Vector3(0.42 * wide, 0.4, 0.08), Vector3(0, 1.3, 0.2), dark)
 	else:
-		_box(head, Vector3(0.3, 0.07, 0.3), Vector3(0, 0.12, 0), tc)
-		_box(head, Vector3(0.28, 0.03, 0.14), Vector3(0, 0.1, -0.2), tc.darkened(0.3))
-		_box(head, Vector3(0.22, 0.08, 0.18), Vector3(0, -0.12, -0.02), Color(0.15, 0.15, 0.17))
+		_box(root, Vector3(0.34, 0.46, 0.2), Vector3(0, 1.3, 0.26), vest)
+		_cyl(root, 0.07, 0.38, Vector3(0, 1.06, 0.28), teamm, Vector3(0, 0, PI / 2.0))
+		_box(root, Vector3(0.24, 0.09, 0.22), Vector3(0, 1.5, 0.0), teamm)
+	var head := Node3D.new()
+	head.position = Vector3(0, 1.66, 0)
+	root.add_child(head)
+	_ball(head, 0.13, Vector3.ZERO, skinm, 1.1)
+	if cid == 0:
+		var helm := _ball(head, 0.18, Vector3(0, 0.04, 0.0), _tmat(_camo_tex()), 0.85)
+		helm.name = "helm"
+		_box(head, Vector3(0.36, 0.03, 0.38), Vector3(0, 0.0, 0.0), dark)
+		_box(head, Vector3(0.25, 0.07, 0.06), Vector3(0, 0.0, -0.13), dark)
+		_box(head, Vector3(0.2, 0.035, 0.01), Vector3(0, 0.0, -0.165), lens)
+		_box(head, Vector3(0.2, 0.1, 0.09), Vector3(0, -0.08, -0.1), dark)
+		_box(head, Vector3(0.06, 0.06, 0.08), Vector3(0, 0.13, -0.1), dark)
+		_box(head, Vector3(0.04, 0.12, 0.04), Vector3(0.16, -0.04, 0.0), dark)
+	else:
+		_ball(head, 0.14, Vector3(0, -0.01, 0.0), dark, 1.1)
+		_box(head, Vector3(0.18, 0.04, 0.02), Vector3(0, 0.02, -0.125), skinm)
+		_box(head, Vector3(0.27, 0.07, 0.07), Vector3(0, 0.07, -0.11), dark)
+		_box(head, Vector3(0.22, 0.04, 0.01), Vector3(0, 0.07, -0.148), lens)
+		_ball(head, 0.15, Vector3(0, 0.09, 0.01), teamm, 0.5)
+		_box(head, Vector3(0.04, 0.08, 0.08), Vector3(0.14, 0.0, 0.02), dark)
+		_box(head, Vector3(0.04, 0.08, 0.08), Vector3(-0.14, 0.0, 0.02), dark)
 	var gp := Node3D.new()
-	gp.position = Vector3(0, 1.4, 0)
+	gp.position = Vector3(0, 1.42, 0)
 	root.add_child(gp)
-	_box(gp, Vector3(0.12 * wide, 0.12, 0.5), Vector3(0.2, -0.06, -0.22), cloth)
-	_box(gp, Vector3(0.12 * wide, 0.12, 0.4), Vector3(-0.12, -0.08, -0.3), cloth)
-	_box(gp, Vector3(0.14 * wide, 0.14, 0.12), Vector3(-0.32 * wide, -0.1, 0.0), tc)
 	var holder := Node3D.new()
-	holder.position = Vector3(0.18, -0.08, -0.38)
+	holder.position = Vector3(0.14, -0.2, -0.4)
 	gp.add_child(holder)
+	var sh_r := Vector3(0.25 * wide, 0.0, 0.0)
+	var el_r := Vector3(0.28 * wide, -0.28, -0.12)
+	var ha_r := Vector3(0.14, -0.2, -0.4)
+	_limb(gp, sh_r, el_r, 0.062 * wide, cloth)
+	_limb(gp, el_r, ha_r, 0.052 * wide, cloth)
+	_ball(gp, 0.055, ha_r, glove)
+	var sh_l := Vector3(-0.25 * wide, 0.0, 0.0)
+	var el_l := Vector3(-0.22 * wide, -0.3, -0.24)
+	var ha_l := Vector3(0.09, -0.19, -0.66)
+	_limb(gp, sh_l, el_l, 0.062 * wide, cloth)
+	_limb(gp, el_l, ha_l, 0.052 * wide, cloth)
+	_ball(gp, 0.055, ha_l, glove)
 	root.scale = Vector3.ONE * sc
 	root.set_meta("legs", legs)
 	root.set_meta("head", head)
 	root.set_meta("gp", gp)
 	root.set_meta("holder", holder)
 	return root
+
+
+func _make_hands(w: int) -> Node3D:
+	var h := Node3D.new()
+	var cloth: Material = _tmat(_camo_tex()) if char_id == 0 else _tmat(_ripstop_tex())
+	var glove := _mat(Color(0.07, 0.07, 0.08), false, 0.9)
+	var rh := Vector3(0, -0.09, 0.065)
+	var lh := Vector3(0, -0.03, -0.40)
+	if w == 0:
+		rh = Vector3(0.012, -0.06, 0.055)
+		lh = Vector3(-0.012, -0.075, 0.035)
+	elif w == 2:
+		rh = Vector3(0, -0.09, -0.02)
+		lh = Vector3(0, -0.04, -0.43)
+	elif w == 3:
+		rh = Transform3D(Basis.from_euler(KNIFE_ROT), KNIFE_POS) * Vector3(0, -0.01, 0.06)
+		lh = Vector3(-0.3, 0.03, -0.14)
+	_ball(h, 0.05, rh, glove)
+	_limb(h, rh + Vector3(0.1, -0.1, 0.5), rh + Vector3(0, -0.01, 0.02), 0.045, cloth)
+	if w == 3:
+		var lg := Node3D.new()
+		lg.position = lh
+		_ball(lg, 0.05, Vector3.ZERO, glove)
+		_limb(lg, Vector3(-0.08, -0.07, 0.25), Vector3(0, -0.01, 0.02), 0.045, cloth)
+		h.add_child(lg)
+		h.set_meta("lhand", lg)
+		h.set_meta("lrest", lh)
+		return h
+	_ball(h, 0.05, lh, glove)
+	_limb(h, lh + Vector3(-0.15, -0.14, 0.5), lh + Vector3(0, -0.01, 0.02), 0.045, cloth)
+	return h
 
 
 func init_actor(pos: Vector3, yw: float) -> void:
@@ -216,12 +496,25 @@ func init_actor(pos: Vector3, yw: float) -> void:
 	net_yaw = yw
 	prev_pos = pos
 	ai_last_pos = pos
-	ammo = [int(W[0].mag), int(W[1].mag), int(W[2].mag)]
+	ammo = [int(W[0].mag), int(W[1].mag), int(W[2].mag), int(W[3].mag)]
 	wpn = 1
 	if ai_on:
 		var r := randf()
 		wpn = 0 if r < 0.2 else (1 if r < 0.82 else 2)
 	_set_model_weapon()
+	if not is_local:
+		tag = Label3D.new()
+		tag.text = display_name
+		tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		tag.pixel_size = 0.005
+		tag.font_size = 56
+		tag.outline_size = 14
+		tag.no_depth_test = true
+		tag.shaded = false
+		tag.modulate = TEAM_COL[team].lightened(0.35)
+		tag.position = Vector3(0, 2.3, 0)
+		tag.visible = false
+		add_child(tag)
 	if is_local:
 		display_name = "SIZ"
 		model.visible = false
@@ -229,12 +522,12 @@ func init_actor(pos: Vector3, yw: float) -> void:
 		cam.position = Vector3(0, 1.62, 0)
 		cam.fov = 75.0
 		cam.near = 0.05
-		cam.far = 250.0
+		cam.far = 450.0
 		add_child(cam)
 		cam.current = true
 		view_gun = Node3D.new()
-		view_gun.position = Vector3(0.2, -0.2, -0.32)
-		view_gun.scale = Vector3.ONE * 0.85
+		view_gun.position = Vector3(0.19, -0.19, -0.3)
+		view_gun.scale = Vector3.ONE * 0.68
 		cam.add_child(view_gun)
 		view_holder = Node3D.new()
 		view_gun.add_child(view_holder)
@@ -255,6 +548,11 @@ func _set_view_weapon() -> void:
 		c.queue_free()
 	var g := make_gun(wpn)
 	view_holder.add_child(g)
+	var hands := _make_hands(wpn)
+	view_holder.add_child(hands)
+	view_lhand = hands.get_meta("lhand") if hands.has_meta("lhand") else null
+	view_lrest = hands.get_meta("lrest") if hands.has_meta("lrest") else Vector3.ZERO
+	knife_idle = -2.0
 	view_flash = g.get_meta("flash")
 
 
@@ -268,10 +566,11 @@ func set_weapon(i: int) -> void:
 	_set_model_weapon()
 	if is_local:
 		_set_view_weapon()
+		draw_t = 1.0
 
 
 func next_weapon() -> void:
-	set_weapon((wpn + 1) % 3)
+	set_weapon((wpn + 1) % 4)
 
 
 func set_zoom(z: bool) -> void:
@@ -365,8 +664,11 @@ func try_fire() -> void:
 	game.shoot_ray(self, cam.global_position, d, w, 1.0)
 	kick = 1.0
 	flash_t = 0.05
-	pitch = clampf(pitch + (0.03 if wpn == 2 else 0.01), -1.4, 1.4)
-	if int(ammo[wpn]) == 0:
+	knife_idle = -3.0
+	lhand_hide = 1.2
+	if wpn != 3:
+		pitch = clampf(pitch + (0.03 if wpn == 2 else 0.01), -1.4, 1.4)
+	if wpn != 3 and int(ammo[wpn]) == 0:
 		start_reload()
 
 
@@ -407,6 +709,14 @@ func _animate(delta: float) -> void:
 	var gp: Node3D = model.get_meta("gp")
 	head.rotation.x = pitch * 0.8
 	gp.rotation.x = pitch
+	if moving and (not is_local or is_on_floor()):
+		step_t -= delta
+		if step_t <= 0.0:
+			step_t = 0.4 if not is_local else 0.45
+			if game.local != null and (is_local or global_position.distance_to(game.local.global_position) < 28.0):
+				game.play_sound("step", global_position, -14.0)
+	if tag != null:
+		tag.visible = alive and game.local != null and team == game.local.team
 	if flash_t > 0.0:
 		flash_t -= delta
 	if third_flash:
@@ -416,8 +726,38 @@ func _animate(delta: float) -> void:
 			view_flash.visible = flash_t > 0.0
 		kick = maxf(0.0, kick - delta * 8.0)
 		var bob := sin(walk_t * 1.0) * 0.012 if moving else 0.0
-		view_gun.position = Vector3(0.2 + bob, -0.2 + absf(bob), -0.32 + kick * 0.07)
-		view_gun.rotation.x = kick * 0.08
+		if view_lhand != null and alive:
+			lhand_hide = maxf(0.0, lhand_hide - delta)
+			view_lhand.visible = lhand_hide <= 0.0
+			knife_idle += delta
+			var kt := Transform3D(Basis.from_euler(KNIFE_ROT), KNIFE_POS)
+			var side := Vector3(-0.05, 0.0, 0.02)
+			var pa: Vector3 = kt * Vector3(0, 0, 0.0) + side
+			var pb: Vector3 = kt * Vector3(0, 0, -0.2) + side
+			var cyc := fmod(knife_idle, 7.0)
+			var lp := view_lrest
+			if knife_idle >= 0.0:
+				if cyc < 0.7:
+					lp = view_lrest.lerp(pa, smoothstep(0.0, 1.0, cyc / 0.7))
+				elif cyc < 1.9:
+					lp = pa.lerp(pb, smoothstep(0.0, 1.0, (cyc - 0.7) / 1.2))
+				elif cyc < 2.7:
+					lp = pb.lerp(view_lrest, smoothstep(0.0, 1.0, (cyc - 1.9) / 0.8))
+			view_lhand.position = lp
+		idle_phase += delta
+		draw_t = maxf(0.0, draw_t - delta * 3.2)
+		var dr := draw_t * draw_t
+		var br := sin(idle_phase * 1.6) * 0.003
+		var isw := sin(idle_phase * 0.9) * 0.004
+		var rl := 0.0
+		if reload_t > 0.0 and wpn != 3:
+			var rp := 1.0 - reload_t / maxf(0.01, float(W[wpn].reload))
+			rl = sin(clampf(rp, 0.0, 1.0) * PI)
+		var sway := Vector2.ZERO
+		if moving:
+			sway = Vector2(sin(walk_t * 0.5) * 0.006, 0.0)
+		view_gun.position = Vector3(0.19 + bob + isw + sway.x + rl * 0.03, -0.19 + absf(bob) + br - dr * 0.3 - rl * 0.1, -0.3 + kick * 0.07 + dr * 0.05)
+		view_gun.rotation = Vector3(kick * 0.08 + dr * -0.9 - rl * 0.45 + br * 2.0, dr * 0.3 + rl * 0.25, isw * 2.0 + rl * 0.35 - kick * 0.02)
 
 
 func show_flash() -> void:
@@ -444,7 +784,7 @@ func respawn(pos: Vector3, yw: float) -> void:
 	hp = max_hp
 	inv_t = 2.0
 	reload_t = 0.0
-	ammo = [int(W[0].mag), int(W[1].mag), int(W[2].mag)]
+	ammo = [int(W[0].mag), int(W[1].mag), int(W[2].mag), int(W[3].mag)]
 	global_position = pos
 	velocity = Vector3.ZERO
 	net_pos = pos

@@ -24,6 +24,30 @@ var over_win := false
 var over_t := 0.0
 
 
+var vig: GradientTexture2D
+var sb_bg := StyleBoxFlat.new()
+var sb_fill := StyleBoxFlat.new()
+var sb_t0 := StyleBoxFlat.new()
+var sb_t1 := StyleBoxFlat.new()
+
+
+func _ready() -> void:
+	var g := Gradient.new()
+	g.offsets = PackedFloat32Array([0.5, 1.0])
+	g.colors = PackedColorArray([Color(0, 0, 0, 0), Color(0, 0, 0, 0.6)])
+	vig = GradientTexture2D.new()
+	vig.gradient = g
+	vig.width = 256
+	vig.height = 256
+	vig.fill = GradientTexture2D.FILL_RADIAL
+	vig.fill_from = Vector2(0.5, 0.5)
+	vig.fill_to = Vector2(1.0, 0.5)
+	for sb in [sb_bg, sb_fill, sb_t0, sb_t1]:
+		sb.set_corner_radius_all(10)
+	sb_bg.border_color = Color(1, 1, 1, 0.25)
+	sb_bg.set_border_width_all(2)
+
+
 func consume_look() -> Vector2:
 	var l := look_accum
 	look_accum = Vector2.ZERO
@@ -107,6 +131,7 @@ func _input(e: InputEvent) -> void:
 				KEY_1: game.local.set_weapon(0)
 				KEY_2: game.local.set_weapon(1)
 				KEY_3: game.local.set_weapon(2)
+				KEY_4: game.local.set_weapon(3)
 				KEY_ESCAPE: Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 
@@ -184,6 +209,7 @@ func _draw() -> void:
 		return
 	var a: Actor = game.local
 	var s := _vp()
+	draw_texture_rect(vig, Rect2(Vector2.ZERO, s), false)
 	if hurt_t > 0.0:
 		draw_rect(Rect2(Vector2.ZERO, s), Color(1, 0, 0, hurt_t * 0.5))
 	if not a.alive and not over:
@@ -208,19 +234,24 @@ func _draw() -> void:
 				draw_line(cc + d2 * 14.0, cc + d2 * 24.0, hc, 3.0)
 	# HP
 	var hpf := clampf(float(a.hp) / float(a.max_hp), 0.0, 1.0)
-	draw_rect(Rect2(20, 20, 270, 24), Color(0, 0, 0, 0.5))
-	draw_rect(Rect2(22, 22, 266.0 * hpf, 20), Color(0.9, 0.2, 0.2).lerp(Color(0.3, 0.9, 0.3), hpf))
+	sb_bg.bg_color = Color(0, 0, 0, 0.55)
+	draw_style_box(sb_bg, Rect2(20, 20, 270, 26))
+	if hpf > 0.02:
+		sb_fill.bg_color = Color(0.95, 0.25, 0.2).lerp(Color(0.3, 0.9, 0.35), hpf)
+		draw_style_box(sb_fill, Rect2(23, 23, 264.0 * hpf, 20))
 	_txt("HP %d" % a.hp, Vector2(30, 39), 18, Color.WHITE)
 	var w: Dictionary = Actor.W[a.wpn]
-	var ammo_txt := "%s  %d / %d" % [w.name, a.ammo[a.wpn], w.mag]
+	var ammo_txt := "%s  %d / %d" % [w.name, a.ammo[a.wpn], w.mag] if a.wpn != 3 else str(w.name)
 	_txt(ammo_txt, Vector2(22, 72), 22, Color(1, 0.9, 0.5))
 	if a.reload_t > 0.0:
 		_txt("QAYTA YUKLANMOQDA...", Vector2(22, 98), 18, Color(1, 0.5, 0.3))
 	_draw_minimap(a)
 	# hisob
 	var sc: Array = game.scores
-	draw_rect(Rect2(cc.x - 110, 12, 100, 40), Color(Actor.TEAM_COL[0], 0.75))
-	draw_rect(Rect2(cc.x + 10, 12, 100, 40), Color(Actor.TEAM_COL[1], 0.75))
+	sb_t0.bg_color = Color(Actor.TEAM_COL[0], 0.82)
+	sb_t1.bg_color = Color(Actor.TEAM_COL[1], 0.82)
+	draw_style_box(sb_t0, Rect2(cc.x - 110, 12, 100, 40))
+	draw_style_box(sb_t1, Rect2(cc.x + 10, 12, 100, 40))
 	_txt(str(sc[0]), Vector2(cc.x - 110, 44), 32, Color.WHITE, 100, HORIZONTAL_ALIGNMENT_CENTER)
 	_txt(str(sc[1]), Vector2(cc.x + 10, 44), 32, Color.WHITE, 100, HORIZONTAL_ALIGNMENT_CENTER)
 	_txt("%d gacha" % Game.KILL_LIMIT, Vector2(cc.x - 60, 70), 15, Color(1, 1, 1, 0.8), 120, HORIZONTAL_ALIGNMENT_CENTER)
