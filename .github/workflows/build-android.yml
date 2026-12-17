@@ -59,6 +59,13 @@ jobs:
       - name: Loyihani import qilish
         run: godot --headless --path . --import || true
 
+      - name: Skript xatolarini tekshirish
+        run: |
+          for f in scripts/*.gd; do
+            godot --headless --path . --check-only --script "res://$f" 2>&1 | tee -a check.log
+          done
+          ! grep -E "Parse Error|Compile Error" check.log
+
       - name: APK yig'ish (armeabi-v7a + arm64-v8a)
         run: |
           mkdir -p build

@@ -19,6 +19,8 @@ var match_over := false
 var sync_t := 0.0
 var waypoints: Array = []
 var sounds := {}
+var settings_open := false
+var settings_ui: Node = null
 
 var is_host: bool:
 	get:
@@ -26,9 +28,20 @@ var is_host: bool:
 
 
 func _ready() -> void:
+	var res = [0.6, 0.8, 1.0][Arena.quality]
+	get_viewport().scaling_3d_scale = res if OS.has_feature("mobile") else 1.0
 	get_viewport().msaa_3d = Viewport.MSAA_2X if Arena.quality >= 2 else Viewport.MSAA_DISABLED
+	_dyn_base = res if OS.has_feature("mobile") else 1.0
+	_dyn_cur = _dyn_base
+	if OS.has_feature("mobile"):
+		RenderingServer.directional_shadow_atlas_set_size(1024 if Arena.quality <= 1 else 2048, true)
+		RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_VERY_LOW if Arena.quality <= 1 else RenderingServer.SHADOW_QUALITY_SOFT_LOW)
+	for s in setup:
+		if int(s.peer) == my_peer:
+			Actor.my_team = int(s.team)
 	waypoints = Arena.build(self)
 	_build_sounds()
+	get_tree().create_timer(0.5).timeout.connect(_prewarm)
 	for s in setup:
 		_spawn(s)
 	hud = Hud.new()
@@ -40,7 +53,46 @@ func _ready() -> void:
 	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 
+var _dyn_base := 1.0
+var _dyn_cur := 1.0
+var _dyn_t := 0.0
+var _dyn_frames := 0
+var _dyn_good := 0
+var _dyn_warm := 6.0
+
+
+# Telefon sekinlashsa 3D ruxsatni avtomatik pasaytiradi, yengillashsa qaytaradi
+func _auto_res(delta: float) -> void:
+	if not OS.has_feature("mobile"):
+		return
+	if _dyn_warm > 0.0:
+		_dyn_warm -= delta
+		return
+	_dyn_t += delta
+	_dyn_frames += 1
+	if _dyn_t < 2.0:
+		return
+	var fps := float(_dyn_frames) / _dyn_t
+	_dyn_t = 0.0
+	_dyn_frames = 0
+	var target := _dyn_cur
+	if fps < 42.0:
+		_dyn_good = 0
+		target = maxf(0.5, _dyn_cur - 0.1)
+	elif fps > 57.0:
+		_dyn_good += 1
+		if _dyn_good >= 3:
+			_dyn_good = 0
+			target = minf(_dyn_base, _dyn_cur + 0.05)
+	else:
+		_dyn_good = 0
+	if absf(target - _dyn_cur) > 0.001:
+		_dyn_cur = target
+		get_viewport().scaling_3d_scale = _dyn_cur
+
+
 func _process(delta: float) -> void:
+	_auto_res(delta)
 	var t := Time.get_ticks_msec() / 1000.0
 	for f in get_tree().get_nodes_in_group("flag"):
 		f.rotation.y = sin(t * 1.7 + f.position.x) * 0.22
@@ -48,7 +100,23 @@ func _process(delta: float) -> void:
 		Arena.cloud_mat.uv1_offset.x += delta * 0.0015
 
 
+var stats_saved := false
+
+
+# o'yin natijasini umumiy statistikaga bir marta qo'shadi
+func _save_stats() -> void:
+	if stats_saved or local == null:
+		return
+	stats_saved = true
+	GameSettings.st_games += 1
+	GameSettings.st_kills += local.kills
+	GameSettings.st_deaths += local.deaths
+	GameSettings.st_assists += local.assists
+	GameSettings.save_cfg()
+
+
 func _exit_tree() -> void:
+	_save_stats()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 
@@ -99,8 +167,8 @@ func los(a: Vector3, b: Vector3) -> bool:
 	return get_world_3d().direct_space_state.intersect_ray(q).is_empty()
 
 
-func spawn_point(team: int) -> Vector3:
-	return Vector3(randf_range(-14.0, 14.0), 0.3, (30.0 if team == 0 else -30.0) + randf_range(-3.0, 1.0) * (1.0 if team == 0 else -1.0))
+func spawn_point(team: int, slot := 2) -> Vector3:
+	return Vector3(-12.0 + slot * 6.0, 0.3, 30.0 if team == 0 else -30.0)
 
 
 func shoot_ray(a: Actor, origin: Vector3, dir: Vector3, w: Dictionary, dmg_mul: float) -> void:
@@ -116,11 +184,120 @@ func shoot_ray(a: Actor, origin: Vector3, dir: Vector3, w: Dictionary, dmg_mul: 
 		var c = r.collider
 		if c is Actor and c.team != a.team and c.alive:
 			hit_aid = c.aid
-			head = r.position.y > c.global_position.y + 1.45
+			head = r.position.y > c.global_position.y + 1.45 - 0.5 * c.crouch_k
 			dmg = int(round(float(w.dmg) * (2.0 if head else 1.0) * dmg_mul))
 	a.last_fired_t = Time.get_ticks_msec() / 1000.0
 	var muzzle := origin + dir * 0.7 + Vector3(0, -0.12, 0)
 	to_host("on_fire", [a.aid, muzzle, end, a.wpn, hit_aid, dmg, head])
+
+
+# ---------------------------------------------------------------- granata
+const NADE_FUSE := 2.0
+const NADE_STEP := 1.0 / 30.0
+const NADE_RADIUS := 6.0
+const NADE_DMG := 110.0
+
+
+# Chiziq ham, uchayotgan granata ham shu hisobdan foydalanadi
+func nade_path(pos: Vector3, vel: Vector3) -> Array:
+	var space := get_world_3d().direct_space_state
+	var pts: Array = [pos]
+	for i in int(NADE_FUSE / NADE_STEP):
+		vel.y -= 14.0 * NADE_STEP
+		var next := pos + vel * NADE_STEP
+		var r := space.intersect_ray(PhysicsRayQueryParameters3D.create(pos, next, 1))
+		if r.is_empty():
+			pos = next
+		else:
+			pos = r.position + r.normal * 0.08
+			vel = vel.bounce(r.normal) * 0.45
+		pts.append(pos)
+	return pts
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func on_nade(aid: int, pos: Vector3, vel: Vector3) -> void:
+	var a: Actor = actors.get(aid)
+	if a == null or not a.alive or match_over:
+		return
+	bc("fx_nade", [aid, pos, vel])
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func fx_nade(aid: int, pos: Vector3, vel: Vector3) -> void:
+	var path := nade_path(pos, vel)
+	var m := MeshInstance3D.new()
+	var mesh := SphereMesh.new()
+	mesh.radius = 0.1
+	mesh.height = 0.2
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.15, 0.3, 0.12)
+	mesh.material = mat
+	m.mesh = mesh
+	add_child(m)
+	m.global_position = pos
+	var tw := m.create_tween()
+	for i in range(1, path.size()):
+		tw.tween_property(m, "global_position", path[i], NADE_STEP)
+	tw.finished.connect(func() -> void:
+		_explode(aid, m.global_position)
+		m.queue_free()
+	)
+
+
+func _explode(aid: int, p: Vector3) -> void:
+	_blast(p)
+	play_sound("sniper", p, 8.0)
+	var thrower: Actor = actors.get(aid)
+	if not is_host or match_over or thrower == null:
+		return
+	var from := p + Vector3(0, 0.3, 0)
+	for v in actors.values():
+		if not v.alive or v.team == thrower.team:
+			continue
+		var at: Vector3 = v.global_position if (v.is_local or v.ai_on) else v.net_pos
+		var target := at + Vector3(0, 1.0, 0)
+		var d := from.distance_to(target)
+		if d < NADE_RADIUS and los(from, target):
+			apply_damage(v.aid, int(NADE_DMG * (1.0 - d / NADE_RADIUS)), aid, false, true, p)
+
+
+# ---------------------------------------------------------------- metka
+const MARK_TIME := 6.0
+var marks := {}  # aid -> {pos, target, until}
+
+
+func place_mark(a: Actor) -> void:
+	var from := a.cam.global_position
+	var to := from - a.cam.global_transform.basis.z * 120.0
+	var r := get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(from, to, 3, [a.get_rid()]))
+	if r.is_empty():
+		return
+	var target := -1
+	if r.collider is Actor and r.collider.team != a.team:
+		target = r.collider.aid
+	to_host("on_mark", [a.aid, r.position, target])
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func on_mark(aid: int, pos: Vector3, target: int) -> void:
+	var a: Actor = actors.get(aid)
+	if a == null or not a.alive:
+		return
+	bc("fx_mark", [aid, pos, target])
+	# jamoadosh botlar metka tomonga boradi
+	for o in actors.values():
+		if o.ai_on and o.team == a.team:
+			o.ai_wp = pos
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func fx_mark(aid: int, pos: Vector3, target: int) -> void:
+	var a: Actor = actors.get(aid)
+	if a == null or local == null or a.team != local.team:
+		return
+	marks[aid] = {"pos": pos, "target": target, "until": Time.get_ticks_msec() / 1000.0 + MARK_TIME}
+	play_sound("kill", local.global_position, -4.0)
 
 
 # ---------------------------------------------------------------- loop
@@ -142,20 +319,22 @@ func _physics_process(delta: float) -> void:
 			var p: Vector3 = a.global_position if own else a.net_pos
 			var yw: float = a.yaw if own else a.net_yaw
 			var pt: float = a.pitch if own else a.net_pitch
-			arr.append_array([float(a.aid), p.x, p.y, p.z, yw, pt, float(a.wpn), 1.0 if a.moving else 0.0])
+			var fl := (1.0 if a.moving else 0.0) + (2.0 if a.crouched else 0.0)
+			arr.append_array([float(a.aid), p.x, p.y, p.z, yw, pt, float(a.wpn), fl])
 		rpc("world_state", arr)
 	elif local != null and local.alive:
-		rpc_id(1, "my_state", local.aid, local.global_position, local.yaw, local.pitch, local.wpn)
+		rpc_id(1, "my_state", local.aid, local.global_position, local.yaw, local.pitch, local.wpn, local.crouched)
 
 
 @rpc("any_peer", "call_remote", "unreliable")
-func my_state(aid: int, pos: Vector3, yw: float, pt: float, w: int) -> void:
+func my_state(aid: int, pos: Vector3, yw: float, pt: float, w: int, cr: bool) -> void:
 	var a: Actor = actors.get(aid)
 	if a == null or a.peer != multiplayer.get_remote_sender_id():
 		return
 	a.net_pos = pos
 	a.net_yaw = yw
 	a.net_pitch = pt
+	a.net_crouch = cr
 	if a.wpn != w:
 		a.set_weapon(w)
 
@@ -169,10 +348,66 @@ func world_state(arr: PackedFloat32Array) -> void:
 			a.net_pos = Vector3(arr[i + 1], arr[i + 2], arr[i + 3])
 			a.net_yaw = arr[i + 4]
 			a.net_pitch = arr[i + 5]
+			a.net_crouch = (int(arr[i + 7]) & 2) != 0
 			var w := int(arr[i + 6])
 			if a.wpn != w:
 				a.set_weapon(w)
 		i += 8
+
+
+# ---------------------------------------------------------------- settings
+func open_settings() -> void:
+	if settings_ui != null:
+		return
+	settings_open = true
+	hud.release_inputs()
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	var layer := CanvasLayer.new()
+	layer.layer = 20
+	add_child(layer)
+	settings_ui = layer
+	var panel := GameSettings.build_panel(func() -> void:
+		settings_open = false
+		settings_ui = null
+		layer.queue_free()
+	)
+	layer.add_child(panel)
+
+
+# X bosilganda tasdiqlash oynasi
+func confirm_exit() -> void:
+	if settings_ui != null:
+		return
+	settings_open = true
+	hud.release_inputs()
+	var layer := CanvasLayer.new()
+	layer.layer = 20
+	add_child(layer)
+	settings_ui = layer
+	var dim := ColorRect.new()
+	dim.color = Color(0, 0, 0, 0.7)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	layer.add_child(dim)
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	layer.add_child(center)
+	var vb := VBoxContainer.new()
+	vb.custom_minimum_size = Vector2(480, 0)
+	vb.add_theme_constant_override("separation", 18)
+	center.add_child(vb)
+	var title := GameSettings._label("O'yindan chiqasizmi?", 32, Color.WHITE)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vb.add_child(title)
+	var stay := GameSettings._button("YO'Q, DAVOM ETISH", Color(0.15, 0.55, 0.25))
+	stay.pressed.connect(func() -> void:
+		settings_open = false
+		settings_ui = null
+		layer.queue_free()
+	)
+	vb.add_child(stay)
+	var leave := GameSettings._button("HA, CHIQISH", Color(0.7, 0.2, 0.2))
+	leave.pressed.connect(func() -> void: exit_requested.emit())
+	vb.add_child(leave)
 
 
 # ---------------------------------------------------------------- events
@@ -186,7 +421,7 @@ func on_fire(aid: int, from: Vector3, to: Vector3, w: int, hit_aid: int, dmg: in
 		apply_damage(hit_aid, dmg, aid, head)
 
 
-func apply_damage(vid: int, dmg: int, kid: int, head: bool) -> void:
+func apply_damage(vid: int, dmg: int, kid: int, head: bool, nade := false, src := Vector3.ZERO) -> void:
 	var v: Actor = actors.get(vid)
 	if v == null or not v.alive or v.inv_t > 0.0:
 		return
@@ -197,7 +432,7 @@ func apply_damage(vid: int, dmg: int, kid: int, head: bool) -> void:
 	var k: Actor = actors.get(kid)
 	if k != null and k.team != v.team:
 		scores[k.team] += 1
-	bc("died", [vid, kid, scores[0], scores[1]])
+	bc("died", [vid, kid, scores[0], scores[1], k.wpn if k != null else 0, head, nade, src])
 	if scores[0] >= KILL_LIMIT or scores[1] >= KILL_LIMIT:
 		bc("match_end", [0 if scores[0] >= KILL_LIMIT else 1])
 	else:
@@ -208,7 +443,7 @@ func _respawn_later(vid: int) -> void:
 	if match_over or not actors.has(vid):
 		return
 	var t: int = actors[vid].team
-	bc("do_respawn", [vid, spawn_point(t), 0.0 if t == 0 else PI])
+	bc("do_respawn", [vid, spawn_point(t, vid % 5), 0.0 if t == 0 else PI])
 
 
 @rpc("any_peer", "call_remote", "unreliable")
@@ -216,6 +451,8 @@ func fx_fire(aid: int, from: Vector3, to: Vector3, w: int, hit: bool) -> void:
 	var a: Actor = actors.get(aid)
 	if a != null:
 		a.show_flash()
+		if w == 3 and not a.is_local:
+			a.start_swing()
 	if w != 3:
 		_tracer(from, to, Color(1.0, 0.9, 0.5))
 	if Arena.quality >= 2 and w != 3:
@@ -231,8 +468,8 @@ func fx_fire(aid: int, from: Vector3, to: Vector3, w: int, hit: bool) -> void:
 	elif w != 3:
 		_spark(to)
 		_puff(to, Color(0.72, 0.64, 0.5), 6, 2.5)
-	var names := ["pistol", "rifle", "sniper", "knife"]
-	play_sound(names[w], from, 0.0 if w != 2 else 4.0)
+	var names := ["pistol", "ak", "mk", "knife", "sniper"]
+	play_sound(names[w], from, 0.0 if w != 4 else 4.0)
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -241,35 +478,66 @@ func hp_update(vid: int, nhp: int, kid: int, head: bool) -> void:
 	if v == null:
 		return
 	var lost := v.hp - nhp
+	if lost > 0 and kid != vid:
+		v.damagers[kid] = true
 	v.hp = nhp
 	if v.is_local and lost > 0:
 		hud.hurt_t = 0.4
-		play_sound("hurt", v.global_position, 0.0)
+		if nhp > 0:
+			play_sound("hurt", v.global_position, 0.0)
 	if local != null and kid == local.aid and lost > 0 and vid != kid:
 		hud.hit_t = 0.2
 		hud.hit_head = head
-		play_sound("hit", local.global_position, -2.0)
+		if nhp > 0:
+			play_sound("hit", local.global_position, -2.0)
 
 
 @rpc("any_peer", "call_remote", "reliable")
-func died(vid: int, kid: int, s0: int, s1: int) -> void:
+func died(vid: int, kid: int, s0: int, s1: int, kw: int, head: bool, nade := false, src := Vector3.ZERO) -> void:
 	scores = [s0, s1]
 	var v: Actor = actors.get(vid)
 	var k: Actor = actors.get(kid)
 	if v == null:
 		return
 	v.hp = 0
-	v.die()
+	var from_pos := src
+	if not nade:
+		from_pos = Vector3.ZERO
+		if k != null and k != v:
+			from_pos = k.global_position
+	v.die(kw, head, nade, from_pos)
+	v.deaths += 1
+	if k != null and k.team != v.team:
+		k.kills += 1
+	for did in v.damagers:
+		var d: Actor = actors.get(did)
+		if d != null and did != kid and d.team != v.team:
+			d.assists += 1
+	v.damagers.clear()
+	if k != null and k != v and k.team != v.team and k.alive:
+		# mukofot: jon va o'q to'ldiriladi
+		k.hp = mini(k.max_hp, k.hp + (60 if head else 35))
+		for wi in k.ammo.size():
+			k.ammo[wi] = int(Actor.W[wi].mag)
+		if k.is_local:
+			hud.show_banner("BOSHGA! +60 JON" if head else "+35 JON, O'Q TO'LDI", 1.5)
 	if k != null:
-		hud.add_feed("%s  >  %s" % [k.display_name, v.display_name], Actor.TEAM_COL[k.team])
+		hud.add_kill(k.display_name, k.team, v.display_name, v.team, kw, head, k.is_local or v.is_local)
+		if k.is_local and k != v:
+			hud.local_kill(v.display_name, kw, head)
+			if k.team != v.team:
+				GameSettings.play_kill_sound(self)
 	if v.is_local:
 		hud.show_banner("O'LDINGIZ", 3.5)
+		if k != null:
+			hud.local_death(k.display_name, k.team, kw, head)
 
 
 @rpc("any_peer", "call_remote", "reliable")
 func do_respawn(vid: int, pos: Vector3, yw: float) -> void:
 	var v: Actor = actors.get(vid)
 	if v != null:
+		v.damagers.clear()
 		v.respawn(pos, yw)
 
 
@@ -277,6 +545,7 @@ func do_respawn(vid: int, pos: Vector3, yw: float) -> void:
 func match_end(winner: int) -> void:
 	match_over = true
 	frozen = true
+	_save_stats()
 	hud.end_match(local != null and local.team == winner)
 
 
@@ -290,41 +559,52 @@ func on_peer_left(pid: int) -> void:
 
 
 # ---------------------------------------------------------------- fx
+# o'q izi: yorug' chiziq stvoldan nishongacha uchib boradi, ortida xira iz qoladi
 func _tracer(a: Vector3, b: Vector3, c: Color) -> void:
-	var len := a.distance_to(b)
-	if len < 0.8:
+	var dist := a.distance_to(b)
+	if dist < 0.8:
 		return
+	var dir := (b - a) / dist
+	var up := Vector3.UP if absf(dir.y) < 0.99 else Vector3.RIGHT
+	var seg := minf(2.6, dist * 0.6)
+	var bullet := _beam(Vector3(0.035, 0.035, seg), Color(1.0, 0.95, 0.7))
+	var core := _beam(Vector3(0.075, 0.075, seg * 0.45), Color(c.r, c.g * 0.65, 0.2, 0.5))
+	var time := clampf(dist / 140.0, 0.05, 0.4)
+	for m in [bullet, core]:
+		m.global_position = a + dir * seg * 0.5
+		m.look_at(m.global_position + dir, up)
+		var tw: Tween = m.create_tween()
+		tw.tween_property(m, "global_position", b - dir * seg * 0.5, time)
+		tw.tween_callback(m.queue_free)
+	var trail := _beam(Vector3(0.012, 0.012, dist), Color(1.0, 0.85, 0.55, 0.35))
+	trail.global_position = (a + b) * 0.5
+	trail.look_at(b, up)
+	var fade := trail.create_tween()
+	fade.tween_property(trail, "scale", Vector3(0.05, 0.05, 1.0), 0.18)
+	fade.tween_callback(trail.queue_free)
+
+
+func _beam(size: Vector3, c: Color) -> MeshInstance3D:
 	var m := MeshInstance3D.new()
 	var bm := BoxMesh.new()
-	bm.size = Vector3(0.03, 0.03, len)
+	bm.size = size
 	m.mesh = bm
 	var mat := StandardMaterial3D.new()
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	mat.albedo_color = c
-	mat.emission_enabled = true
-	mat.emission = c
-	mat.emission_energy_multiplier = 5.0
 	m.material_override = mat
+	m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(m)
-	m.global_position = (a + b) * 0.5
-	var up := Vector3.UP if absf((b - a).normalized().y) < 0.99 else Vector3.RIGHT
-	m.look_at(b, up)
-	get_tree().create_timer(0.07).timeout.connect(m.queue_free)
+	return m
 
 
 func _puff(p: Vector3, c: Color, n: int, speed: float) -> void:
 	var pt := CPUParticles3D.new()
-	var sm := SphereMesh.new()
-	sm.radius = 0.035
-	sm.height = 0.07
-	sm.radial_segments = 4
-	sm.rings = 2
-	pt.mesh = sm
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.albedo_color = c
-	pt.material_override = mat
-	pt.amount = n
+	pt.mesh = _fx_ball(0.035)
+	pt.material_override = _fx_mat(c)
+	pt.amount = n if Arena.quality > 0 else maxi(3, n / 2)
 	pt.lifetime = 0.45
 	pt.one_shot = true
 	pt.explosiveness = 1.0
@@ -341,19 +621,89 @@ func _puff(p: Vector3, c: Color, n: int, speed: float) -> void:
 
 func _spark(p: Vector3) -> void:
 	var m := MeshInstance3D.new()
-	var sm := SphereMesh.new()
-	sm.radius = 0.09
-	sm.height = 0.18
-	sm.radial_segments = 6
-	sm.rings = 3
-	m.mesh = sm
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.albedo_color = Color(1.0, 0.8, 0.4)
-	m.material_override = mat
+	m.mesh = _fx_ball(0.09)
+	m.material_override = _fx_mat(Color(1.0, 0.8, 0.4))
 	add_child(m)
 	m.global_position = p
 	get_tree().create_timer(0.08).timeout.connect(m.queue_free)
+
+
+var _mat_cache := {}
+var _ball_cache := {}
+
+
+# portlash: olov shari, zarba halqasi, parchalar, tutun, kamera silkinishi
+func _blast(p: Vector3) -> void:
+	_grow(p + Vector3(0, 0.4, 0), Color(1.0, 0.95, 0.7), 0.2, 1.6, 0.18)
+	_grow(p + Vector3(0, 0.5, 0), Color(1.0, 0.45, 0.05), 0.4, 2.8 if Arena.quality > 0 else 2.0, 0.3)
+	_grow(p + Vector3(0, 0.1, 0), Color(1.0, 0.8, 0.5), 0.3, 5.0 if Arena.quality > 0 else 3.5, 0.25, 0.06)
+	_puff(p, Color(1.0, 0.7, 0.2), 36, 10.0)
+	_puff(p, Color(0.2, 0.17, 0.14), 24, 6.0)
+	for i in (4 if Arena.quality > 0 else 1):
+		var off := Vector3(randf_range(-0.8, 0.8), randf_range(0.5, 1.2), randf_range(-0.8, 0.8))
+		_grow(p + off, Color(0.22, 0.2, 0.19), 0.3, 1.1, 1.1, 1.0, false)
+	if local != null and local.cam != null:
+		var power := clampf(1.0 - local.global_position.distance_to(p) / 18.0, 0.0, 1.0) * 0.18
+		if power > 0.0:
+			var tw := local.cam.create_tween()
+			for i in 5:
+				var k := power * (1.0 - i / 5.0)
+				tw.tween_property(local.cam, "h_offset", k if i % 2 == 0 else -k, 0.04)
+				tw.parallel().tween_property(local.cam, "v_offset", randf_range(-k, k), 0.04)
+			tw.tween_property(local.cam, "h_offset", 0.0, 0.04)
+			tw.parallel().tween_property(local.cam, "v_offset", 0.0, 0.04)
+
+
+func _grow(p: Vector3, c: Color, from: float, to: float, dur: float, flat := 1.0, additive := true) -> void:
+	var m := MeshInstance3D.new()
+	m.mesh = _fx_ball(1.0)
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	if additive:
+		mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	mat.albedo_color = Color(c.r, c.g, c.b, 0.85)
+	m.material_override = mat
+	add_child(m)
+	m.global_position = p
+	m.scale = Vector3(from, from * flat, from)
+	var tw := m.create_tween()
+	tw.tween_property(m, "scale", Vector3(to, to * flat, to), dur).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tw.parallel().tween_property(mat, "albedo_color:a", 0.0, dur)
+	tw.tween_callback(m.queue_free)
+
+
+func _fx_mat(c: Color) -> StandardMaterial3D:
+	if not _mat_cache.has(c):
+		var m := StandardMaterial3D.new()
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.albedo_color = c
+		_mat_cache[c] = m
+	return _mat_cache[c]
+
+
+func _fx_ball(r: float) -> SphereMesh:
+	if not _ball_cache.has(r):
+		var sm := SphereMesh.new()
+		sm.radius = r
+		sm.height = r * 2.0
+		sm.radial_segments = 5
+		sm.rings = 3
+		_ball_cache[r] = sm
+	return _ball_cache[r]
+
+
+# Shaderlarni sanoq paytida oldindan tayyorlash (birinchi otishda qotmasin)
+func _prewarm() -> void:
+	if local == null or local.cam == null:
+		return
+	var p: Vector3 = local.cam.global_position - local.cam.global_transform.basis.z * 3.0
+	_grow(p, Color(1.0, 0.5, 0.1), 0.05, 0.1, 0.1)
+	_grow(p, Color(0.2, 0.2, 0.2), 0.05, 0.1, 0.1, 1.0, false)
+	_tracer(p, p + Vector3(1, 0, 0), Color(1.0, 0.9, 0.5))
+	_spark(p)
+	_puff(p, Color(0.72, 0.64, 0.5), 6, 2.0)
+	_puff(p, Color(0.8, 0.05, 0.05), 6, 2.0)
 
 
 func play_sound(n: String, pos: Vector3, vol: float) -> void:
@@ -364,6 +714,11 @@ func play_sound(n: String, pos: Vector3, vol: float) -> void:
 	p.volume_db = vol
 	p.unit_size = 10.0
 	p.max_distance = 90.0
+	if n in GUN_SOUNDS:
+		# har bir o'q biroz boshqacha eshitilsin, uzoqqa ham yetsin
+		p.pitch_scale = randf_range(0.95, 1.05)
+		p.max_distance = 160.0
+		p.max_polyphony = 1
 	add_child(p)
 	p.global_position = pos
 	p.finished.connect(p.queue_free)
@@ -388,13 +743,18 @@ func _synth(dur: float, freq: float, noise: float, decay: float) -> AudioStreamW
 	return w
 
 
+const GUN_SOUNDS := ["pistol", "ak", "mk", "knife", "sniper"]
+
+
 func _build_sounds() -> void:
-	sounds["pistol"] = _synth(0.14, 220.0, 0.7, 28.0)
-	sounds["rifle"] = _synth(0.12, 140.0, 0.8, 32.0)
-	sounds["sniper"] = _synth(0.45, 70.0, 0.85, 8.0)
-	sounds["knife"] = _synth(0.12, 520.0, 0.65, 26.0)
+	for gn in GUN_SOUNDS:
+		sounds[gn] = load("res://sounds/%s.wav" % gn)
 	sounds["reload"] = _synth(0.08, 900.0, 0.3, 40.0)
+	sounds["kill"] = _synth(0.22, 1700.0, 0.05, 14.0)
+	sounds["headshot"] = _synth(0.3, 2600.0, 0.04, 9.0)
+	sounds["streak"] = _synth(0.35, 2200.0, 0.03, 7.0)
+	sounds["ally_kill"] = _synth(0.12, 1100.0, 0.05, 22.0)
 	sounds["hit"] = _synth(0.07, 1400.0, 0.1, 45.0)
 	sounds["hurt"] = _synth(0.15, 180.0, 0.4, 20.0)
 	sounds["step"] = _synth(0.07, 110.0, 0.7, 55.0)
-	sounds["death"] = _synth(0.35, 160.0, 0.3, 9.0)
+	sounds["death"] = _synth(0.4, 150.0, 0.35, 8.0)

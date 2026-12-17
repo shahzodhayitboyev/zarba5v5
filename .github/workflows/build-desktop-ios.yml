@@ -1,0 +1,81 @@
+name: Windows, Linux, iOS
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  GODOT_VERSION: "4.3"
+
+jobs:
+  desktop:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { preset: Windows, file: zarba5v5.exe }
+          - { preset: Linux, file: zarba5v5.x86_64 }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Godot va shablonlar
+        run: |
+          BASE="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+          wget -q "$BASE/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip" -O godot.zip
+          wget -q "$BASE/Godot_v${GODOT_VERSION}-stable_export_templates.tpz" -O templates.tpz
+          unzip -q godot.zip
+          sudo mv "Godot_v${GODOT_VERSION}-stable_linux.x86_64" /usr/local/bin/godot
+          mkdir -p ~/.local/share/godot/export_templates
+          unzip -q templates.tpz -d tpl
+          mv tpl/templates ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable
+      - name: Build
+        run: |
+          mkdir -p build
+          godot --headless --path . --import || true
+          godot --headless --path . --export-release "${{ matrix.preset }}" "build/${{ matrix.file }}"
+          test -f "build/${{ matrix.file }}"
+          cd build && zip -r "../zarba5v5-${{ matrix.preset }}.zip" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zarba5v5-${{ matrix.preset }}
+          path: zarba5v5-${{ matrix.preset }}.zip
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: zarba5v5-${{ matrix.preset }}.zip
+
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Godot va shablonlar
+        run: |
+          BASE="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+          curl -sSL "$BASE/Godot_v${GODOT_VERSION}-stable_macos.universal.zip" -o godot.zip
+          curl -sSL "$BASE/Godot_v${GODOT_VERSION}-stable_export_templates.tpz" -o templates.tpz
+          unzip -q godot.zip
+          unzip -q templates.tpz -d tpl
+          T="$HOME/Library/Application Support/Godot/export_templates"
+          mkdir -p "$T"
+          mv tpl/templates "$T/${GODOT_VERSION}.stable"
+      - name: Xcode loyiha va imzosiz IPA
+        run: |
+          G="$PWD/Godot.app/Contents/MacOS/Godot"
+          mkdir -p build/ios
+          "$G" --headless --path . --import || true
+          "$G" --headless --path . --export-release "iOS" build/ios/zarba5v5.ipa
+          xcodebuild -project build/ios/zarba5v5.xcodeproj -scheme zarba5v5 -configuration Release \
+            -sdk iphoneos -derivedDataPath dd CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          mkdir Payload
+          cp -R dd/Build/Products/Release-iphoneos/*.app Payload/
+          zip -qr zarba5v5-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zarba5v5-ios-unsigned
+          path: zarba5v5-unsigned.ipa
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: zarba5v5-unsigned.ipa

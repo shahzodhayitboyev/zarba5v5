@@ -9,7 +9,9 @@ var main_box: VBoxContainer
 var lobby_box: VBoxContainer
 var lobby_label: Label
 var start_btn: Button
-var gfx_btn: Button
+var home_box: VBoxContainer
+var mp_box: VBoxContainer
+var settings_ui: Control = null
 var ip_edit: LineEdit
 var status: Label
 var preview_holder: Node3D
@@ -27,6 +29,8 @@ var bcast_t := 0.0
 
 func _ready() -> void:
 	randomize()
+	GameSettings.load_cfg()
+	Arena.pregen()
 	ui = CanvasLayer.new()
 	add_child(ui)
 	_build_menu()
@@ -39,18 +43,20 @@ func _ready() -> void:
 
 
 # ---------------------------------------------------------------- UI
-func _btn(txt: String, col: Color, cb: Callable, h := 60) -> Button:
+func _btn(txt: String, col: Color, cb: Callable, h := 46) -> Button:
 	var b := Button.new()
 	b.text = txt
 	b.custom_minimum_size = Vector2(0, h)
-	b.add_theme_font_size_override("font_size", 22)
+	b.add_theme_font_size_override("font_size", 19)
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = col
-	sb.set_corner_radius_all(14)
-	sb.content_margin_left = 14
-	sb.content_margin_right = 14
-	sb.border_width_bottom = 4
+	sb.set_corner_radius_all(12)
+	sb.content_margin_left = 10
+	sb.content_margin_right = 10
+	sb.border_width_bottom = 3
 	sb.border_color = col.darkened(0.45)
+	sb.shadow_color = Color(0, 0, 0, 0.35)
+	sb.shadow_size = 4
 	var sp: StyleBoxFlat = sb.duplicate()
 	sp.bg_color = col.lightened(0.25)
 	b.add_theme_stylebox_override("normal", sb)
@@ -71,6 +77,42 @@ func _lbl(t: String, size: int, col := Color.WHITE) -> Label:
 	l.add_theme_constant_override("shadow_offset_x", 2)
 	l.add_theme_constant_override("shadow_offset_y", 2)
 	return l
+
+
+func _menu_btn(txt: String, accent: Color, cb: Callable, h := 60) -> Button:
+	var b := Button.new()
+	b.text = txt
+	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	b.custom_minimum_size = Vector2(0, h)
+	b.add_theme_font_size_override("font_size", 22)
+	b.add_theme_color_override("font_color", Color(0.92, 0.95, 1.0))
+	b.add_theme_color_override("font_hover_color", Color.WHITE)
+	b.add_theme_color_override("font_pressed_color", Color.WHITE)
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.12, 0.15, 0.21, 0.95)
+	sb.set_corner_radius_all(10)
+	sb.border_width_left = 6
+	sb.border_color = accent
+	sb.content_margin_left = 20
+	sb.content_margin_right = 14
+	var sh: StyleBoxFlat = sb.duplicate()
+	sh.bg_color = Color(0.2, 0.25, 0.34, 1.0)
+	b.add_theme_stylebox_override("normal", sb)
+	b.add_theme_stylebox_override("hover", sh)
+	b.add_theme_stylebox_override("pressed", sh)
+	b.add_theme_stylebox_override("focus", sb)
+	b.pressed.connect(cb)
+	return b
+
+
+func _show_home() -> void:
+	home_box.visible = true
+	mp_box.visible = false
+
+
+func _show_mp() -> void:
+	home_box.visible = false
+	mp_box.visible = true
 
 
 func _build_menu() -> void:
@@ -109,21 +151,111 @@ func _build_menu() -> void:
 	hb.add_theme_constant_override("separation", 40)
 	mc.add_child(hb)
 
-	# chap ustun
+	# ---- chap ustun: sarlavha + menyu
 	var left := VBoxContainer.new()
-	left.custom_minimum_size = Vector2(430, 0)
+	left.custom_minimum_size = Vector2(500, 0)
 	left.add_theme_constant_override("separation", 6)
 	hb.add_child(left)
-	left.add_child(_lbl("ZARBA", 84, Color(1.0, 0.55, 0.15)))
-	left.add_child(_lbl("5 ga 5 taktik otishma", 22, Color(0.8, 0.85, 0.9)))
+	left.add_child(_lbl("ZARBA", 72, Color(1.0, 0.55, 0.15)))
+	left.add_child(_lbl("5 ga 5 taktik otishma", 20, Color(0.8, 0.85, 0.9)))
+	var gap := Control.new()
+	gap.custom_minimum_size = Vector2(0, 8)
+	left.add_child(gap)
+	var panel := PanelContainer.new()
+	var psb := StyleBoxFlat.new()
+	psb.bg_color = Color(0.06, 0.08, 0.12, 0.88)
+	psb.set_corner_radius_all(20)
+	psb.set_border_width_all(2)
+	psb.border_color = Color(1.0, 0.55, 0.15, 0.55)
+	psb.set_content_margin_all(16)
+	panel.add_theme_stylebox_override("panel", psb)
+	left.add_child(panel)
+	var right := VBoxContainer.new()
+	panel.add_child(right)
+	main_box = VBoxContainer.new()
+	right.add_child(main_box)
+
+	# asosiy menyu
+	home_box = VBoxContainer.new()
+	home_box.add_theme_constant_override("separation", 10)
+	main_box.add_child(home_box)
+	home_box.add_child(_menu_btn("O'YNASH  (botlarga qarshi)", Color(0.2, 0.7, 0.3), _start_offline, 64))
+	home_box.add_child(_menu_btn("KO'P O'YINCHI  (Wi-Fi / hotspot)", Color(1.0, 0.55, 0.15), _show_mp, 64))
+	home_box.add_child(_menu_btn("SOZLAMALAR", Color(0.35, 0.55, 0.95), _open_settings, 64))
+	home_box.add_child(_menu_btn("CHIQISH", Color(0.8, 0.25, 0.25), func(): get_tree().quit(), 50))
+
+	# ko'p o'yinchi bo'limi
+	mp_box = VBoxContainer.new()
+	mp_box.add_theme_constant_override("separation", 8)
+	mp_box.visible = false
+	main_box.add_child(mp_box)
+	var mp_head := HBoxContainer.new()
+	mp_head.add_theme_constant_override("separation", 12)
+	mp_box.add_child(mp_head)
+	var back := _btn("< ORQAGA", Color(0.3, 0.3, 0.38), _show_home, 42)
+	back.custom_minimum_size = Vector2(140, 42)
+	back.add_theme_font_size_override("font_size", 17)
+	mp_head.add_child(back)
+	mp_head.add_child(_lbl("KO'P O'YINCHI", 24, Color(1.0, 0.55, 0.15)))
+	mp_box.add_child(_lbl("1. SERVER OCHISH", 16, Color(0.6, 0.7, 0.8)))
+	var srv_row := HBoxContainer.new()
+	srv_row.add_theme_constant_override("separation", 8)
+	mp_box.add_child(srv_row)
+	var b55 := _btn("SERVER 5v5", Color(0.8, 0.35, 0.1), func(): _host("5v5"), 50)
+	b55.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	srv_row.add_child(b55)
+	var b11 := _btn("SERVER 1v1", Color(0.7, 0.2, 0.2), func(): _host("1v1"), 50)
+	b11.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	srv_row.add_child(b11)
+	mp_box.add_child(_lbl("Bir telefon hotspot yoqib server ochadi. 5v5 da 10 tagacha o'yinchi, bo'sh joyga botlar qo'yiladi.", 14, Color(0.75, 0.78, 0.82)))
+	mp_box.add_child(HSeparator.new())
+	mp_box.add_child(_lbl("2. SERVERGA ULANISH", 16, Color(0.6, 0.7, 0.8)))
+	var join_row := HBoxContainer.new()
+	join_row.add_theme_constant_override("separation", 8)
+	mp_box.add_child(join_row)
+	ip_edit = LineEdit.new()
+	ip_edit.text = "192.168.43.1"
+	ip_edit.placeholder_text = "Server IP"
+	ip_edit.custom_minimum_size = Vector2(0, 46)
+	ip_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ip_edit.add_theme_font_size_override("font_size", 20)
+	ip_edit.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER_DECIMAL
+	join_row.add_child(ip_edit)
+	var jb := _btn("ULANISH", Color(0.2, 0.4, 0.8), _join, 46)
+	jb.custom_minimum_size = Vector2(150, 46)
+	join_row.add_child(jb)
+	status = _lbl("Server qidirilmoqda...", 15, Color(1, 0.85, 0.4))
+	mp_box.add_child(status)
+
+	# lobbi
+	lobby_box = VBoxContainer.new()
+	lobby_box.add_theme_constant_override("separation", 10)
+	lobby_box.visible = false
+	right.add_child(lobby_box)
+	lobby_label = _lbl("", 19)
+	lobby_box.add_child(lobby_label)
+	start_btn = _btn("O'YINNI BOSHLASH", Color(0.15, 0.6, 0.25), _on_start, 56)
+	lobby_box.add_child(start_btn)
+	lobby_box.add_child(_btn("BEKOR QILISH", Color(0.5, 0.2, 0.2), func(): back_to_menu(""), 44))
+
+	# statistika
+	var stats := _lbl(GameSettings.stats_text(), 16, Color(1, 0.9, 0.5))
+	left.add_child(stats)
+	menu_root.visibility_changed.connect(func() -> void: stats.text = GameSettings.stats_text())
+
+	# ---- o'ng ustun: personaj
+	var pv := VBoxContainer.new()
+	pv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pv.add_theme_constant_override("separation", 10)
+	hb.add_child(pv)
 	var svc := SubViewportContainer.new()
 	svc.stretch = true
-	svc.custom_minimum_size = Vector2(430, 270)
-	left.add_child(svc)
+	svc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	svc.custom_minimum_size = Vector2(300, 300)
+	pv.add_child(svc)
 	var sv := SubViewport.new()
 	sv.own_world_3d = true
 	sv.transparent_bg = true
-	sv.size = Vector2i(430, 270)
 	svc.add_child(sv)
 	var cam := Camera3D.new()
 	cam.position = Vector3(0, 1.05, 3.4)
@@ -160,86 +292,42 @@ func _build_menu() -> void:
 	sv.add_child(disc)
 	preview_holder = Node3D.new()
 	sv.add_child(preview_holder)
+	pv.add_child(_lbl("PERSONAJ TANLANG", 16, Color(0.6, 0.7, 0.8)))
 	var chars := HBoxContainer.new()
 	chars.add_theme_constant_override("separation", 10)
-	left.add_child(chars)
+	pv.add_child(chars)
 	var grp := ButtonGroup.new()
-	var texts := ["SHER\nHP 130 - kuchli, sekin", "BURGUT\nHP 90 - tez, chaqqon"]
+	var texts := ["SHER\nHP 130 - kuchli", "BURGUT\nHP 90 - tez"]
 	for i in 2:
 		var cb := Button.new()
 		cb.toggle_mode = true
 		cb.button_group = grp
 		cb.button_pressed = (i == 0)
 		cb.text = texts[i]
-		cb.custom_minimum_size = Vector2(205, 74)
-		cb.add_theme_font_size_override("font_size", 17)
+		cb.custom_minimum_size = Vector2(0, 56)
+		cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		cb.add_theme_font_size_override("font_size", 16)
 		var idx := i
 		cb.pressed.connect(func(): _set_char(idx))
 		chars.add_child(cb)
 	_set_char(0)
 
-	# o'ng ustun
-	var panel := PanelContainer.new()
-	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var psb := StyleBoxFlat.new()
-	psb.bg_color = Color(0.06, 0.08, 0.12, 0.88)
-	psb.set_corner_radius_all(22)
-	psb.set_border_width_all(2)
-	psb.border_color = Color(1, 1, 1, 0.1)
-	psb.set_content_margin_all(22)
-	panel.add_theme_stylebox_override("panel", psb)
-	hb.add_child(panel)
-	var right := VBoxContainer.new()
-	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	panel.add_child(right)
-	main_box = VBoxContainer.new()
-	main_box.add_theme_constant_override("separation", 10)
-	right.add_child(main_box)
-	main_box.add_child(_lbl("O'YIN TURI", 20, Color(0.6, 0.7, 0.8)))
-	main_box.add_child(_btn("BOTLARGA QARSHI  (5v5, oflayn)", Color(0.15, 0.55, 0.25), _start_offline))
-	main_box.add_child(_btn("HOTSPOT SERVER  5v5  (10 tagacha odam + botlar)", Color(0.8, 0.35, 0.1), func(): _host("5v5")))
-	main_box.add_child(_btn("HOTSPOT SERVER  1 ga 1", Color(0.7, 0.2, 0.2), func(): _host("1v1")))
-	gfx_btn = _btn("", Color(0.3, 0.3, 0.38), _cycle_gfx, 46)
-	main_box.add_child(gfx_btn)
-	_update_gfx()
-	main_box.add_child(HSeparator.new())
-	main_box.add_child(_lbl("HOTSPOT / WI-FI ORQALI ULANISH", 20, Color(0.6, 0.7, 0.8)))
-	main_box.add_child(_lbl("Bir telefon hotspot yoqib SERVER ochadi. Ikkinchisi shu hotspotga ulanadi va server avtomatik topiladi (yoki IP kiriting).", 16, Color(0.75, 0.78, 0.82)))
-	ip_edit = LineEdit.new()
-	ip_edit.text = "192.168.43.1"
-	ip_edit.placeholder_text = "Server IP"
-	ip_edit.custom_minimum_size = Vector2(0, 54)
-	ip_edit.add_theme_font_size_override("font_size", 24)
-	main_box.add_child(ip_edit)
-	main_box.add_child(_btn("ULANISH", Color(0.2, 0.4, 0.8), _join))
-	status = _lbl("Server qidirilmoqda...", 18, Color(1, 0.85, 0.4))
-	main_box.add_child(status)
 
-	lobby_box = VBoxContainer.new()
-	lobby_box.add_theme_constant_override("separation", 12)
-	lobby_box.visible = false
-	right.add_child(lobby_box)
-	lobby_label = _lbl("", 24)
-	lobby_box.add_child(lobby_label)
-	start_btn = _btn("O'YINNI BOSHLASH", Color(0.15, 0.6, 0.25), _on_start, 70)
-	lobby_box.add_child(start_btn)
-	lobby_box.add_child(_btn("BEKOR QILISH", Color(0.5, 0.2, 0.2), func(): back_to_menu("")))
-
-
-func _cycle_gfx() -> void:
-	Arena.quality = (Arena.quality + 2) % 3
-	_update_gfx()
-
-
-func _update_gfx() -> void:
-	gfx_btn.text = "GRAFIKA: " + ["PAST (tez)", "O'RTA (soyalar)", "YUQORI (soya + silliqlash + yorug'lik)"][Arena.quality]
+func _open_settings() -> void:
+	if settings_ui != null:
+		return
+	settings_ui = GameSettings.build_panel(func() -> void:
+		settings_ui.queue_free()
+		settings_ui = null
+	)
+	ui.add_child(settings_ui)
 
 
 func _set_char(i: int) -> void:
 	char_id = i
 	if preview_model:
 		preview_model.queue_free()
-	preview_model = Actor.build_model(i, 0)
+	preview_model = Actor.build_model(i, 1 if i == 0 else 0)
 	preview_holder.add_child(preview_model)
 	var g := Actor.make_gun(1)
 	var holder: Node3D = preview_model.get_meta("holder")
@@ -260,6 +348,11 @@ func local_ips() -> Array:
 
 
 func _process(delta: float) -> void:
+	# klaviatura ochilganda IP maydoni tepaga chiqadi
+	var up := 0.0
+	if menu_root.visible and ip_edit.has_focus() and DisplayServer.virtual_keyboard_get_height() > 0:
+		up = minf(0.0, 40.0 - (ip_edit.global_position.y - menu_root.position.y))
+	menu_root.position.y = lerpf(menu_root.position.y, up, minf(1.0, delta * 12.0))
 	if preview_holder and menu_root.visible:
 		preview_holder.rotation.y += delta * 0.8
 	if not hosting:
@@ -267,7 +360,8 @@ func _process(delta: float) -> void:
 			var msg := udp_listen.get_packet().get_string_from_utf8()
 			var ip := udp_listen.get_packet_ip()
 			if msg.begins_with("ZARBA|") and game == null:
-				ip_edit.text = ip
+				if not ip_edit.has_focus():
+					ip_edit.text = ip
 				var parts := msg.split("|")
 				_set_status("Server topildi: %s  (%s)" % [ip, parts[1] if parts.size() > 1 else ""])
 	elif in_lobby:
@@ -292,6 +386,7 @@ func _broadcast() -> void:
 
 # ---------------------------------------------------------------- flow
 func make_setup(pc: Dictionary, m: String) -> Array:
+	swap_sides = randi() % 2
 	var out := []
 	var cnt := [0, 0]
 	var order: Array = [1]
@@ -316,9 +411,14 @@ func make_setup(pc: Dictionary, m: String) -> Array:
 	return out
 
 
+var swap_sides := 0
+
+
 func _entry(t: int, n: int, ch: int, pid: int) -> Dictionary:
+	var aid := t * 5 + n
+	t = t ^ swap_sides
 	return {
-		"aid": t * 5 + n, "team": t, "char": ch, "peer": pid,
+		"aid": aid, "team": t, "char": ch, "peer": pid,
 		"pos": Vector3(-12.0 + n * 6.0, 0.3, 30.0 if t == 0 else -30.0),
 		"yaw": 0.0 if t == 0 else PI,
 	}
@@ -347,11 +447,11 @@ func _host(m: String) -> void:
 
 
 func _update_lobby() -> void:
-	var t := "SERVER TAYYOR  (%s)\n\n" % ("1 ga 1" if mode == "1v1" else "5v5 + botlar")
-	t += "Do'stingiz hotspotga ulanib, 'ULANISH' bossin.\nIP manzil: %s\n\n" % ", ".join(local_ips())
-	t += "Ulangan o'yinchilar: %d  (siz bilan %d)\n" % [peers.size(), peers.size() + 1]
+	var t := "SERVER TAYYOR (%s)\n" % ("1 ga 1" if mode == "1v1" else "5v5 + botlar")
+	t += "IP: %s\n" % ", ".join(local_ips())
+	t += "O'yinchilar: %d (siz bilan %d)" % [peers.size(), peers.size() + 1]
 	if mode == "5v5":
-		t += "Jamoalar avtomatik bo'linadi (5 ga 5). Bo'sh o'rinlarni botlar to'ldiradi."
+		t += "\nBo'sh o'rinlarni botlar to'ldiradi."
 	lobby_label.text = t
 	start_btn.disabled = (mode == "1v1" and peers.size() < 1)
 	start_btn.text = "O'YINNI BOSHLASH" if peers.size() > 0 else "YOLG'IZ BOSHLASH (botlar bilan)"
@@ -449,5 +549,6 @@ func back_to_menu(msg: String) -> void:
 	peers = {}
 	menu_root.visible = true
 	main_box.visible = true
+	_show_home()
 	lobby_box.visible = false
 	_set_status(msg if msg != "" else "Server qidirilmoqda...")

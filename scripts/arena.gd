@@ -2,84 +2,247 @@ class_name Arena
 extends RefCounted
 
 # 0 = past, 1 = o'rta (soyalar), 2 = yuqori (soya + MSAA + glow)
-static var quality := 2
+static var quality := 0
 static var _tex := {}
 static var _mats := {}
 
 
-static func _get_tex(kind: String) -> ImageTexture:
-	if _tex.has(kind):
-		return _tex[kind]
-	var base := 128 if kind == "sand" else 64
-	var sz := base * 2
-	var img := Image.create(sz, sz, false, Image.FORMAT_RGB8)
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 7 + kind.length()
+const TEX_VER := 2
+const KINDS := ["concrete", "brick", "crate", "metal", "sand"]
+
+static var _src := {}
+static var _thread: Thread = null
+static var _pre := {}
+static var _pre_mutex := Mutex.new()
+
+
+# 0 = past: 128px, qolganlari: 256px
+static func _tex_size() -> int:
+	return 128 if quality == 0 else 256
+
+
+static func _tkey(kind: String, sz: int) -> String:
+	return "%s_%d" % [kind, sz]
+
+
+static func _hash(x: int, y: int, s: int) -> float:
+	var h: int = (x * 374761393 + y * 668265263 + s * 1442695041) & 0xFFFFFFFF
+	h = ((h ^ (h >> 13)) * 1274126177) & 0xFFFFFFFF
+	h = h ^ (h >> 16)
+	return float(h & 255) / 255.0
+
+
+static func _noise_bytes(seed_v: int, freq: float, octaves: int, sz: int) -> PackedByteArray:
 	var nz := FastNoiseLite.new()
-	nz.seed = 17 + kind.length()
+	nz.seed = seed_v
 	nz.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 	nz.fractal_type = FastNoiseLite.FRACTAL_FBM
-	nz.fractal_octaves = 4
-	nz.frequency = 0.02 if kind == "sand" else 0.035
+	nz.fractal_octaves = octaves
+	nz.frequency = freq
+	var im: Image = nz.get_seamless_image(sz, sz)
+	im.convert(Image.FORMAT_L8)
+	return im.get_data()
+
+
+# Fon oqimida ham ishlaydi (faqat Image bilan ishlaydi). Natija diskda keshlanadi.
+static func _make_image(kind: String, sz: int) -> Image:
+	var dir_abs := ProjectSettings.globalize_path("user://tex_cache")
+	var path := "user://tex_cache/%s_v%d.png" % [_tkey(kind, sz), TEX_VER]
+	if FileAccess.file_exists(path):
+		var cached := Image.load_from_file(path)
+		if cached != null and not cached.is_empty() and cached.get_width() == sz and cached.get_height() == sz:
+			cached.convert(Image.FORMAT_RGB8)
+			return cached
+	var ki := KINDS.find(kind)
+	var sd := ki + 1
+	var k := float(sz) / 128.0
+	var fk := 128.0 / float(sz)
+	var bfreq := (0.02 if kind == "sand" else 0.035) * fk
+	var big := _noise_bytes(17 + sd, bfreq, 4, sz)
+	var fine := _noise_bytes(91 + sd, 0.2 * fk, 2, sz)
+	var out := PackedByteArray()
+	out.resize(sz * sz * 3)
+	var i := 0
 	for y in sz:
 		for x in sz:
-			var u := x / 2
-			var w := y / 2
-			var v := 0.9 + rng.randf() * 0.1
-			var col := Color(1, 1, 1)
-			var big := nz.get_noise_2d(float(x), float(y))
-			match kind:
-				"concrete":
-					v *= 1.0 + big * 0.28
-					if u % 32 == 0 or w % 32 == 0:
-						v *= 0.68
-					if (u * 7 + w * 13) % 97 == 0:
-						v *= 0.8
-					if big > 0.35:
-						v *= 0.86
-				"brick":
-					var row := w / 8
-					var off := 8 if row % 2 == 1 else 0
-					if w % 8 == 0 or (u + off) % 16 == 0:
-						v = 0.6 + rng.randf() * 0.06
-					else:
-						var bid := ((u + off) / 16 + row * 5) % 7
-						v *= 0.8 + float(bid) * 0.04
-						v *= 1.0 + big * 0.22
-				"crate":
-					v = 0.85 + 0.15 * sin(float(w) * 1.7 + float(u % 16) * 0.3) + rng.randf() * 0.05
-					v *= 1.0 + big * 0.18
-					if u % 16 == 0:
-						v *= 0.55
-					if u < 3 or w < 3 or u > base - 4 or w > base - 4:
-						v *= 0.6
-					if absi(u - w) < 2 or absi(u + w - base) < 2:
-						v *= 0.7
-				"metal":
-					v = 0.78 + 0.22 * (0.5 + 0.5 * sin(float(u) * 0.8))
-					v *= 1.0 + big * 0.2
-					if w % 32 == 0:
-						v *= 0.6
-				"sand":
-					v = 0.8 + rng.randf() * 0.14
-					v *= 1.0 + big * 0.35
-					if (u * 31 + w * 17) % 53 == 0:
-						v *= 0.75
-					col = Color(1.0, 0.98 - 0.05 * clampf(big + 0.5, 0.0, 1.0), 0.94 - 0.1 * clampf(big, 0.0, 1.0))
-			img.set_pixel(x, y, Color(clampf(v * col.r, 0, 1), clampf(v * col.g, 0, 1), clampf(v * col.b, 0, 1)))
+			var b := float(big[y * sz + x]) / 127.5 - 1.0
+			var f := float(fine[y * sz + x]) / 127.5 - 1.0
+			var g := _hash(x, y, sd)
+			var v := 0.8
+			var cr := 1.0
+			var cg := 1.0
+			var cb := 1.0
+			if ki == 0:
+				# beton: plitalar, choklar, g'ovaklar, dog'lar
+				v = 0.80 + 0.10 * b + 0.04 * f + (g - 0.5) * 0.05
+				var p := sz / 4
+				var px := x % p
+				var py := y % p
+				var j := maxi(1, int(1.2 * k))
+				if px < j or py < j:
+					v *= 0.62
+				elif px == j or py == j:
+					v *= 1.08
+				if f < -0.6:
+					v *= 0.8
+				var sr := ((x / 8) * 37) % sz
+				var st := float(big[sr * sz + x]) / 255.0
+				v *= 1.0 - 0.14 * st * (0.5 + 0.5 * float(y) / float(sz))
+				var m := 1.0 - smoothstep(-0.7, -0.35, b)
+				cr = 1.0 - 0.04 * m
+				cg = 1.0 - 0.02 * m
+				cb = 1.0 - 0.07 * m
+				v += 0.08
+			elif ki == 1:
+				# g'isht: har bir g'isht o'z tusida, cheti yoritilgan/soyali
+				var rh := sz / 8
+				var bl := sz / 4
+				var mt := maxi(2, int(1.5 * k))
+				var row := y / rh
+				var off := (bl / 2) if row % 2 == 1 else 0
+				var yy := y % rh
+				var xx := (x + off) % bl
+				if yy < mt or xx < mt:
+					v = 0.86 + 0.06 * f + (g - 0.5) * 0.06
+					cr = 0.88
+				else:
+					var bid := _hash(((x + off) / bl) % 4, row, 9)
+					v = 0.74 + bid * 0.2 + 0.09 * b + 0.05 * f + (g - 0.5) * 0.05
+					if yy == mt:
+						v *= 1.14
+					elif yy == rh - 1:
+						v *= 0.84
+					if xx == mt:
+						v *= 1.08
+					elif xx == bl - 1:
+						v *= 0.88
+					if f > 0.6:
+						v *= 0.82
+					cg = 0.97 + 0.03 * bid
+					cb = 0.92 + 0.06 * bid
+			elif ki == 2:
+				# yog'och quti: taxtalar, ramka, mixlar
+				var ph := sz / 4
+				var pidx := y / ph
+				var py2 := y % ph
+				var ring := sin((float(py2) * 1.3 + b * float(ph) * 0.25 + float(pidx) * 13.0) * 0.9 / k)
+				v = 0.82 + 0.07 * ring + 0.06 * b + 0.02 * f + (g - 0.5) * 0.03
+				var gw := maxi(1, int(1.5 * k))
+				if py2 < gw:
+					v *= 0.45
+				elif py2 == gw:
+					v *= 1.12
+				var fw := sz / 16
+				if x < fw or x >= sz - fw:
+					v *= 0.78
+				if x == fw or x == sz - fw - 1:
+					v *= 0.6
+				if absi(x - y) < gw or absi(x + y - sz) < gw:
+					v *= 0.82
+				var nx := x if x < sz / 2 else sz - 1 - x
+				var dx := float(nx - fw / 2)
+				var dy := float(py2 - ph / 2)
+				if dx * dx + dy * dy <= (1.3 * k) * (1.3 * k):
+					v = 0.3
+				cg = 0.93 + f * 0.05
+				cb = 0.82
+			elif ki == 3:
+				# gofrirlangan metall: qirralar, choklar, parchinlar, zang
+				var rp := sz / 8
+				var rx := x % rp
+				var prof := 0.5 + 0.5 * cos(TAU * float(rx) / float(rp))
+				v = 0.60 + 0.30 * prof + 0.07 * b + 0.03 * f + (g - 0.5) * 0.04
+				var sp := sz / 4
+				var sy := y % sp
+				if sy < maxi(1, int(1.5 * k)):
+					v *= 0.55
+				if absf(float(sy) - 6.0 * k) < 1.4 * k and rx == 0:
+					v *= 1.35
+				var rm := smoothstep(0.35, 0.75, b + 0.3 * f) * 0.8
+				cg = 1.0 - 0.3 * rm
+				cb = 1.0 - 0.5 * rm
+				v *= 1.0 - 0.2 * rm
+				v += 0.04
+			else:
+				# qum: donalar, mayda to'lqinlar, qora nuqtalar
+				v = 0.84 + 0.09 * b + 0.05 * f + (g - 0.5) * 0.07
+				v += 0.03 * sin((float(x) * 0.45 + float(y) * 0.18 + b * 20.0) / k)
+				if g > 0.992:
+					v *= 0.7
+				cg = 0.97 - 0.03 * clampf(b + 0.5, 0.0, 1.0)
+				cb = 0.9 - 0.06 * clampf(b, 0.0, 1.0)
+			out[i] = int(clampf(v * cr, 0.0, 1.0) * 255.0)
+			out[i + 1] = int(clampf(v * cg, 0.0, 1.0) * 255.0)
+			out[i + 2] = int(clampf(v * cb, 0.0, 1.0) * 255.0)
+			i += 3
+	var img := Image.create_from_data(sz, sz, false, Image.FORMAT_RGB8, out)
+	DirAccess.make_dir_recursive_absolute(dir_abs)
+	img.save_png(path)
+	return img
+
+
+# Menyu ochilganda fonda teksturalarni tayyorlaydi (o'yin boshlanganda qotmaydi)
+static func pregen() -> void:
+	if _thread != null:
+		if _thread.is_alive():
+			return
+		_thread.wait_to_finish()
+		_thread = null
+	var sz := _tex_size()
+	var todo: Array = []
+	for kd in KINDS:
+		if not _tex.has(_tkey(kd, sz)):
+			todo.append(kd)
+	if todo.is_empty():
+		return
+	_thread = Thread.new()
+	_thread.start(func() -> void:
+		for kd in todo:
+			var key := _tkey(kd, sz)
+			var im := _make_image(kd, sz)
+			_pre_mutex.lock()
+			_pre[key] = im
+			_pre_mutex.unlock()
+	)
+
+
+static func _join_pregen() -> void:
+	if _thread != null:
+		_thread.wait_to_finish()
+		_thread = null
+
+
+static func _get_tex(kind: String) -> ImageTexture:
+	var sz := _tex_size()
+	var key := _tkey(kind, sz)
+	if _tex.has(key):
+		return _tex[key]
+	_join_pregen()
+	var img: Image = null
+	_pre_mutex.lock()
+	if _pre.has(key):
+		img = _pre[key]
+		_pre.erase(key)
+	_pre_mutex.unlock()
+	if img == null:
+		img = _make_image(kind, sz)
+	if quality >= 2:
+		_src[key] = img.duplicate()
 	img.generate_mipmaps()
 	var t := ImageTexture.create_from_image(img)
-	_tex[kind] = t
+	_tex[key] = t
 	return t
 
 
 static func _get_normal(kind: String) -> ImageTexture:
-	var key := "n_" + kind
+	var sz := _tex_size()
+	var tk := _tkey(kind, sz)
+	var key := "n_" + tk
 	if _tex.has(key):
 		return _tex[key]
-	var src: Image = _get_tex(kind).get_image()
-	var img: Image = src.duplicate()
-	img.clear_mipmaps()
+	_get_tex(kind)
+	var img: Image = (_src[tk] as Image).duplicate()
+	img.convert(Image.FORMAT_L8)
 	img.convert(Image.FORMAT_RGBA8)
 	var st := {"brick": 5.0, "crate": 3.0, "concrete": 2.5, "metal": 2.0, "sand": 2.0}
 	img.bump_map_to_normal_map(float(st.get(kind, 2.0)))
@@ -90,7 +253,7 @@ static func _get_normal(kind: String) -> ImageTexture:
 
 
 static func _mat(c: Color, kind := "concrete", scale := 0.5) -> StandardMaterial3D:
-	var key := "%s|%s|%s" % [str(c), kind, str(scale)]
+	var key := "%s|%s|%s|%d" % [str(c), kind, str(scale), quality]
 	if _mats.has(key):
 		return _mats[key]
 	var m := StandardMaterial3D.new()
@@ -100,14 +263,27 @@ static func _mat(c: Color, kind := "concrete", scale := 0.5) -> StandardMaterial
 	m.uv1_scale = Vector3.ONE * scale
 	m.roughness = 0.5 if kind == "metal" else 0.95
 	m.metallic = 0.45 if kind == "metal" else 0.0
-	m.normal_enabled = true
-	m.normal_texture = _get_normal(kind)
-	m.normal_scale = 1.0
+	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC if quality >= 1 else BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	if quality >= 2:
+		m.normal_enabled = true
+		m.normal_texture = _get_normal(kind)
+		m.normal_scale = 1.0
+	else:
+		# oddiy telefon: arzon yoritish, relyef albedoga pishirilgan
+		m.diffuse_mode = BaseMaterial3D.DIFFUSE_LAMBERT
+		if quality == 0:
+			m.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+			m.metallic = 0.0
 	_mats[key] = m
 	return m
 
 
 static func _b(root: Node3D, pos: Vector3, size: Vector3, c: Color, rot := Vector3.ZERO, kind := "concrete", scale := 0.5) -> void:
+	var h := size
+	if absf(sin(rot.y)) > 0.7:
+		h = Vector3(size.z, size.y, size.x)
+	if pos.y + h.y * 0.5 > 0.4 and pos.y - h.y * 0.5 < 2.5 and h.x < 70.0 and h.z < 70.0:
+		map_items.append([Rect2(pos.x - h.x * 0.5, pos.z - h.z * 0.5, h.x, h.z), c])
 	var body := StaticBody3D.new()
 	body.collision_layer = 1
 	body.collision_mask = 0
@@ -372,7 +548,7 @@ static func _dust(root: Node3D) -> void:
 	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	mat.albedo_color = Color(1.0, 0.92, 0.75, 0.35)
 	pt.material_override = mat
-	pt.amount = 220 if quality >= 2 else 110
+	pt.amount = 220 if quality >= 2 else (80 if quality == 1 else 24)
 	pt.lifetime = 9.0
 	pt.preprocess = 9.0
 	pt.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
@@ -420,7 +596,38 @@ static func _clouds(root: Node3D) -> void:
 	root.add_child(mi)
 
 
+# xaritadagi to'siqlar: [Rect2(x, z), rang]
+static var map_items: Array = []
+
+
+static func zone_name(p: Vector3) -> String:
+	if p.z > 23.0 and absf(p.x) < 17.0:
+		return "BIZNING BAZA" if Actor.my_team == 0 else "DUSHMAN BAZASI"
+	if p.z < -23.0 and absf(p.x) < 17.0:
+		return "BIZNING BAZA" if Actor.my_team == 1 else "DUSHMAN BAZASI"
+	if absf(p.x) < 7.3 and absf(p.z) < 5.3:
+		return "BINO TOMI" if p.y > 3.5 else "BINO ICHI"
+	if p.x > 24.0:
+		return "SHARQIY YO'LAK"
+	if p.x < -24.0:
+		return "G'ARBIY YO'LAK"
+	return "O'RTA MAYDON"
+
+
+static func _sign(root: Node3D, pos: Vector3, text: String, c: Color) -> void:
+	var l := Label3D.new()
+	l.text = text
+	l.font_size = 96
+	l.outline_size = 24
+	l.pixel_size = 0.012
+	l.modulate = c
+	l.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
+	l.position = pos
+	root.add_child(l)
+
+
 static func build(root: Node3D) -> Array:
+	map_items.clear()
 	var sand := Color(0.68, 0.56, 0.4)
 	var concrete := Color(0.66, 0.68, 0.7)
 	var dconc := Color(0.5, 0.52, 0.55)
@@ -503,8 +710,8 @@ static func build(root: Node3D) -> Array:
 	# yo'llar va jamoa maydonlari (faqat bezak)
 	_deco(root, Vector3(0, 0.02, 0), Vector3(6, 0.02, 76), Color(0.55, 0.52, 0.47), "concrete", 0.3)
 	_deco(root, Vector3(0, 0.02, 0), Vector3(76, 0.02, 5), Color(0.55, 0.52, 0.47), "concrete", 0.3)
-	_deco(root, Vector3(0, 0.03, 30), Vector3(32, 0.02, 11), Color(0.85, 0.35, 0.3), "concrete", 0.3)
-	_deco(root, Vector3(0, 0.03, -30), Vector3(32, 0.02, 11), Color(0.3, 0.5, 0.9), "concrete", 0.3)
+	_deco(root, Vector3(0, 0.03, 30), Vector3(32, 0.02, 11), Actor.tcol(0).darkened(0.2), "concrete", 0.3)
+	_deco(root, Vector3(0, 0.03, -30), Vector3(32, 0.02, 11), Actor.tcol(1).darkened(0.2), "concrete", 0.3)
 
 	# yo'l chiziqlari (uzuq oq)
 	for i in 18:
@@ -577,8 +784,9 @@ static func build(root: Node3D) -> Array:
 	_b(root, Vector3(3.5, 4.5, -1.0), Vector3(1.4, 0.8, 1.4), metal, Vector3.ZERO, "metal", 0.8)
 	_cyl(root, Vector3(5.5, 4.0, 1.5), 0.15, 3.0, Color(0.4, 0.4, 0.45))
 	# tomga chiqish panduslari
-	var ang2 := atan(4.0 / 12.0)
-	_s(root, Vector3(12.94, 1.81, 3.5), Vector3(13.2, 0.4, 3.0), metal, "metal", Vector3(0, 0, -ang2))
+	var ang2 := atan(4.07 / 13.2)
+	_s(root, Vector3(13.84, 1.794, 3.5), Vector3(13.81, 0.4, 4.2), metal, "metal", Vector3(0, 0, -ang2))
+	_s(root, Vector3(-13.84, 1.794, -3.5), Vector3(13.81, 0.4, 4.2), metal, "metal", Vector3(0, 0, ang2))
 
 	# bazalar (spawn) - z=+-33
 	_s(root, Vector3(0, 1.5, 35.5), Vector3(24, 3, 0.6), concrete)
@@ -607,6 +815,12 @@ static func build(root: Node3D) -> Array:
 	_s(root, Vector3(-6, 0.6, -10), Vector3(3, 1.2, 1.2), brick, "brick")
 	_s(root, Vector3(-10, 0.65, 8), Vector3(6, 1.3, 0.5), concrete)
 
+	for pz in [-7.5, 7.5]:
+		_deco(root, Vector3(0, 0.08, pz), Vector3(2.2, 0.12, 2.2), Color(0.1, 0.9, 0.5), "metal")
+	_s(root, Vector3(-17, 1.0, -10), Vector3(1.0, 2.0, 5.0), brick, "brick")
+	_s(root, Vector3(19, 0.6, 24), Vector3(3.0, 1.2, 1.2), crate, "crate")
+	_s(root, Vector3(-31, 0.75, 6), Vector3(2.5, 1.5, 2.5), crate, "crate")
+
 	# konteynerlar
 	_container(root, Vector3(20, 1.3, -26), Color(0.7, 0.25, 0.2), 0.0)
 	_container(root, Vector3(-20, 1.3, 26), Color(0.2, 0.4, 0.7), 0.0)
@@ -625,6 +839,12 @@ static func build(root: Node3D) -> Array:
 	for p in [Vector3(16, 0, 27), Vector3(-16, 0, 27), Vector3(16, 0, -27), Vector3(-16, 0, -27), Vector3(26, 0, 0), Vector3(-26, 0, 0)]:
 		_lamp(root, p)
 
+	# yozuvlar va bayroq ranglari
+	var red := Actor.tcol(0)
+	var blue := Actor.tcol(1)
+	_deco(root, Vector3(0, 2.3, 35.15), Vector3(23, 1.0, 0.08), red)
+	_deco(root, Vector3(0, 2.3, -35.15), Vector3(23, 1.0, 0.08), blue)
+
 	# bezaklar
 	for sx in [-4.5, 4.5]:
 		_window(root, Vector3(sx, 2.2, -5.32), 0.0)
@@ -632,8 +852,8 @@ static func build(root: Node3D) -> Array:
 	for sz2 in [-3.25, 3.25]:
 		_window(root, Vector3(-7.32, 2.2, sz2), PI / 2.0)
 		_window(root, Vector3(7.32, 2.2, sz2), PI / 2.0)
-	_flag(root, Vector3(16, 0, 31), Color(0.9, 0.2, 0.15))
-	_flag(root, Vector3(-16, 0, -31), Color(0.2, 0.45, 0.95))
+	_flag(root, Vector3(16, 0, 31), Actor.tcol(0))
+	_flag(root, Vector3(-16, 0, -31), Actor.tcol(1))
 	for sgn in [-1.0, 1.0]:
 		for zz in [-30.0, -22.0, -8.0, 3.0, 17.0, 28.0]:
 			_pine(root, Vector3(35.0 * sgn, 0, zz + 2.0 * sgn), 6.0 + absf(zz) * 0.05)
@@ -675,4 +895,40 @@ static func build(root: Node3D) -> Array:
 		Vector3(26, 0.1, 14), Vector3(-26, 0.1, -14), Vector3(0, 0.1, 28), Vector3(0, 0.1, -28),
 		Vector3(6, 0.1, 6.5), Vector3(-6, 0.1, -6.5),
 	]
+	if quality <= 1:
+		_merge_static(root)
 	return wps
+
+
+# Bir xil materialli qo'zg'almas bloklarni bitta meshga birlashtiradi (draw call kamayadi)
+static func _merge_static(root: Node3D) -> void:
+	var cached := {}
+	for m in _mats.values():
+		cached[m] = true
+	var tools := {}
+	var old: Array = []
+	for child in root.get_children():
+		var list: Array = []
+		if child is MeshInstance3D:
+			list.append([child, child.transform])
+		elif child is StaticBody3D:
+			for sub in child.get_children():
+				if sub is MeshInstance3D:
+					list.append([sub, child.transform * sub.transform])
+		for item in list:
+			var mi: MeshInstance3D = item[0]
+			var mat: Material = mi.material_override
+			if mat == null or not cached.has(mat):
+				continue
+			if not tools.has(mat):
+				tools[mat] = SurfaceTool.new()
+			tools[mat].append_from(mi.mesh, 0, item[1])
+			old.append(mi)
+	for mi in old:
+		mi.get_parent().remove_child(mi)
+		mi.free()
+	for mat in tools:
+		var out := MeshInstance3D.new()
+		out.mesh = tools[mat].commit()
+		out.material_override = mat
+		root.add_child(out)
