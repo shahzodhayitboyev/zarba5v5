@@ -632,10 +632,22 @@ static func _clouds(root: Node3D) -> void:
 # xaritadagi to'siqlar: [Rect2(x, z), rang]
 static var map_items: Array = []
 static var map_id := 0
-const MAP_NAMES := ["CHORRAHA", "PORT OMBORI", "QUM QISHLOQ"]
+const MAP_NAMES := ["CHORRAHA", "PORT OMBORI", "QUM QISHLOQ", "BATTLE ROYALE"]
 
 
 static func zone_name(p: Vector3) -> String:
+	if map_id == 3:
+		if absf(p.x) < 48.0 and absf(p.z) < 40.0:
+			return "MARKAZIY SHAHAR"
+		if p.x < -40.0 and p.z < -30.0:
+			return "ZAVOD"
+		if p.x < -40.0 and p.z > 40.0:
+			return "KONTEYNER PORTI"
+		if p.x > 40.0 and p.z > 40.0:
+			return "HARBIY BAZA"
+		if p.x > 40.0 and p.z < -30.0:
+			return "QISHLOQ"
+		return "OCHIQ MAYDON"
 	if map_id == 2 and absf(p.z) <= 23.0 and absf(p.x) <= 24.0:
 		return "QISHLOQ"
 	if map_id == 1 and absf(p.z) <= 23.0 and absf(p.x) <= 24.0:
@@ -736,6 +748,8 @@ static func build(root: Node3D) -> Array:
 		fill.sky_mode = DirectionalLight3D.SKY_MODE_LIGHT_ONLY
 		root.add_child(fill)
 
+	if map_id == 3:
+		return _build_br(root)
 	# yer va devorlar
 	_b(root, Vector3(0, -0.5, 0), Vector3(80, 1, 80), sand, Vector3.ZERO, "sand", 0.18)
 	_b(root, Vector3(38, 3, 0), Vector3(2, 6, 80), dconc)
@@ -1092,3 +1106,233 @@ static func _build_village(root: Node3D) -> Array:
 	if quality <= 1:
 		_merge_static(root)
 	return wps
+
+# ---------------------------------------------------------------- 4-xarita: BATTLE ROYALE (200 x 200 m, 50 o'yinchi)
+static var br_blocks: Array = []   # qattiq to'siqlar (yashiklar, daraxtlar...), Rect2 (x, z)
+static var br_houses: Array = []   # uylar (ichiga kirsa bo'ladi), Rect2 (x, z)
+static var br_spawns: Array = []   # 50 ta tushish nuqtasi
+static var br_kits: Array = []     # tibbiy qutilar joyi
+const BR_HALF := 100.0
+
+
+static func br_blocked(p: Vector2, margin := 1.5, with_houses := false) -> bool:
+	if absf(p.x) > BR_HALF - 3.0 or absf(p.y) > BR_HALF - 3.0:
+		return true
+	for r in br_blocks:
+		if (r as Rect2).grow(margin).has_point(p):
+			return true
+	if with_houses:
+		for r in br_houses:
+			if (r as Rect2).grow(margin).has_point(p):
+				return true
+	return false
+
+
+static func _blk(pos: Vector3, w: float, d: float) -> void:
+	br_blocks.append(Rect2(pos.x - w * 0.5, pos.z - d * 0.5, w, d))
+
+
+# Uy: devor balandligi 3.2 m, qarama-qarshi ikki tomonida 3 m li eshik (door 0: +-z, 1: +-x)
+static func _house(root: Node3D, p: Vector3, w: float, d: float, c: Color, kind: String, door: int) -> void:
+	var h := 3.2
+	var t := 0.5
+	var gap := 3.0
+	br_houses.append(Rect2(p.x - w * 0.5, p.z - d * 0.5, w, d))
+	for sz in [-1.0, 1.0]:
+		var zp: float = p.z + sz * (d * 0.5 - t * 0.5)
+		if door == 0:
+			var seg := (w - gap) * 0.5
+			for sx in [-1.0, 1.0]:
+				_b(root, Vector3(p.x + sx * (gap * 0.5 + seg * 0.5), h * 0.5, zp), Vector3(seg, h, t), c, Vector3.ZERO, kind)
+		else:
+			_b(root, Vector3(p.x, h * 0.5, zp), Vector3(w, h, t), c, Vector3.ZERO, kind)
+	var inner := d - 2.0 * t
+	for sx in [-1.0, 1.0]:
+		var xp: float = p.x + sx * (w * 0.5 - t * 0.5)
+		if door == 1:
+			var seg2 := (inner - gap) * 0.5
+			for sz in [-1.0, 1.0]:
+				_b(root, Vector3(xp, h * 0.5, p.z + sz * (gap * 0.5 + seg2 * 0.5)), Vector3(t, h, seg2), c, Vector3.ZERO, kind)
+		else:
+			_b(root, Vector3(xp, h * 0.5, p.z), Vector3(t, h, inner), c, Vector3.ZERO, kind)
+	# ichkarida yashik (panoh)
+	_b(root, Vector3(p.x + w * 0.5 - 1.6, 0.6, p.z - d * 0.5 + 1.6), Vector3(1.2, 1.2, 1.2), Color(0.72, 0.52, 0.3), Vector3.ZERO, "crate")
+
+
+static func _build_br(root: Node3D) -> Array:
+	br_blocks.clear()
+	br_houses.clear()
+	br_spawns.clear()
+	br_kits.clear()
+	var grass := Color(0.58, 0.62, 0.42)
+	var dconc := Color(0.5, 0.52, 0.55)
+	var wall := Color(0.86, 0.68, 0.48)
+	var brick := Color(0.8, 0.45, 0.33)
+	var stone := Color(0.7, 0.68, 0.64)
+	var concrete := Color(0.66, 0.68, 0.7)
+	var wood := Color(0.72, 0.52, 0.3)
+	_b(root, Vector3(0, -0.5, 0), Vector3(206, 1, 206), grass, Vector3.ZERO, "sand", 0.12)
+	_b(root, Vector3(101, 3, 0), Vector3(2, 6, 206), dconc)
+	_b(root, Vector3(-101, 3, 0), Vector3(2, 6, 206), dconc)
+	_b(root, Vector3(0, 3, 101), Vector3(206, 6, 2), dconc)
+	_b(root, Vector3(0, 3, -101), Vector3(206, 6, 2), dconc)
+
+	# markaziy shahar
+	_b(root, Vector3(0, 1.5, 0), Vector3(4, 3, 4), stone)
+	_blk(Vector3(0, 0, 0), 4, 4)
+	# [x, z, eni, bo'yi, rang, tekstura, eshik]
+	var houses: Array = [
+		[-20, -16, 10, 8, wall, "concrete", 0], [20, -16, 10, 8, brick, "brick", 0],
+		[-22, 16, 8, 10, brick, "brick", 1], [22, 16, 9, 9, wall, "concrete", 0],
+		[0, -27, 12, 8, concrete, "concrete", 0], [0, 27, 12, 8, brick, "brick", 0],
+		[-36, 0, 8, 12, wall, "concrete", 1], [36, 0, 8, 12, brick, "brick", 1],
+		# shimoli-sharqiy qishloq
+		[50, -70, 9, 8, wall, "concrete", 0], [64, -72, 8, 8, brick, "brick", 0],
+		[76, -58, 8, 9, wall, "concrete", 1], [56, -54, 9, 8, brick, "brick", 0],
+		[70, -42, 8, 8, wall, "concrete", 0],
+		# janubi-sharqiy harbiy baza
+		[62, 62, 12, 10, concrete, "concrete", 1],
+		# chekka uylari
+		[-84, 0, 8, 10, brick, "brick", 1], [84, 6, 8, 10, wall, "concrete", 1],
+		[8, -84, 10, 8, wall, "concrete", 0], [-8, 84, 10, 8, brick, "brick", 0],
+		# zavod omborlari
+		[-60, -82, 18, 10, Color(0.5, 0.56, 0.62), "metal", 0], [-84, -50, 10, 16, Color(0.5, 0.56, 0.62), "metal", 1],
+	]
+	var hi := 0
+	for hd in houses:
+		_house(root, Vector3(float(hd[0]), 0, float(hd[1])), float(hd[2]), float(hd[3]), hd[4], str(hd[5]), int(hd[6]))
+		if hi % 2 == 0:
+			br_kits.append(Vector3(float(hd[0]), 0, float(hd[1])))
+		hi += 1
+
+	# konteyner hovlilari (shimoli-g'arb va janubi-g'arb)
+	var ccols := [Color(0.75, 0.27, 0.2), Color(0.22, 0.42, 0.68), Color(0.25, 0.55, 0.38), Color(0.88, 0.66, 0.18)]
+	var ci := 0
+	for yard in [Vector3(-62, 0, -40), Vector3(-62, 0, 62)]:
+		for row in 3:
+			for col in 3:
+				if row == 1 and col == 1:
+					continue
+				var cp: Vector3 = yard + Vector3((col - 1) * 11.0, 1.3, (row - 1) * 9.0)
+				_container(root, cp, ccols[ci % 4], 0.0)
+				_blk(cp, 6.0, 2.4)
+				if (row * 3 + col) % 3 == 0:
+					_container(root, cp + Vector3(0, 2.6, 0), ccols[(ci + 1) % 4], 0.0)
+				ci += 1
+		br_kits.append(yard)
+
+	# harbiy baza: past devorlar va qop-qumlar
+	var bp := Vector3(62, 0, 62)
+	for sgn in [-1.0, 1.0]:
+		for off in [-8.0, 8.0]:
+			_b(root, Vector3(bp.x + off, 0.6, bp.z + sgn * 14.0), Vector3(10, 1.2, 0.8), stone)
+			_blk(Vector3(bp.x + off, 0, bp.z + sgn * 14.0), 10, 0.8)
+			_b(root, Vector3(bp.x + sgn * 14.0, 0.6, bp.z + off), Vector3(0.8, 1.2, 10), stone)
+			_blk(Vector3(bp.x + sgn * 14.0, 0, bp.z + off), 0.8, 10)
+	for sp in [Vector3(54, 0, 52), Vector3(70, 0, 52), Vector3(54, 0, 72), Vector3(70, 0, 72)]:
+		_sandbags(root, sp, 5, 0.0)
+		_blk(sp, 4.0, 0.6)
+	br_kits.append(bp + Vector3(0, 0, 8))
+
+	# qolgan joylar: daraxtlar, yashiklar, toshlar, qop-qumlar (har safar bir xil)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 4242
+	var trees: Array = []
+	var want := 44 if quality == 0 else 70
+	var tries := 0
+	while trees.size() < want and tries < 800:
+		tries += 1
+		var tp := Vector2(rng.randf_range(-94.0, 94.0), rng.randf_range(-94.0, 94.0))
+		if tp.length() < 16.0 or br_blocked(tp, 5.0, true):
+			continue
+		trees.append([tp, rng.randf_range(5.5, 8.0)])
+		_blk(Vector3(tp.x, 0, tp.y), 1.2, 1.2)
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	var cone := CylinderMesh.new()
+	cone.top_radius = 0.0
+	cone.bottom_radius = 1.0
+	cone.height = 1.0
+	cone.radial_segments = 8
+	cone.rings = 1
+	mm.mesh = cone
+	mm.instance_count = trees.size() * 3
+	var mi_idx := 0
+	for tree in trees:
+		var tpos: Vector2 = tree[0]
+		var th: float = tree[1]
+		_cyl(root, Vector3(tpos.x, 0, tpos.y), 0.28, th * 0.4, Color(0.45, 0.32, 0.2), "crate")
+		for i in 3:
+			var rad := 2.0 - float(i) * 0.55
+			var ch := th * 0.4
+			var cy := th * 0.3 + float(i) * th * 0.2 + ch * 0.5
+			mm.set_instance_transform(mi_idx, Transform3D(Basis.from_scale(Vector3(rad, ch, rad)), Vector3(tpos.x, cy, tpos.y)))
+			mi_idx += 1
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	var tmat := StandardMaterial3D.new()
+	tmat.albedo_color = Color(0.14, 0.34, 0.2)
+	tmat.roughness = 1.0
+	mmi.material_override = tmat
+	root.add_child(mmi)
+
+	tries = 0
+	var made := 0
+	while made < 60 and tries < 1500:
+		tries += 1
+		var p := Vector2(rng.randf_range(-94.0, 94.0), rng.randf_range(-94.0, 94.0))
+		if br_blocked(p, 3.0, true):
+			continue
+		var kind_r := made % 3
+		var p3 := Vector3(p.x, 0, p.y)
+		if kind_r == 0:
+			_b(root, Vector3(p.x, 0.6, p.y), Vector3(1.2, 1.2, 1.2), wood, Vector3(0, rng.randf() * PI, 0), "crate")
+			_blk(p3, 1.8, 1.8)
+		elif kind_r == 1:
+			var sz := Vector3(rng.randf_range(1.8, 3.2), rng.randf_range(1.0, 1.8), rng.randf_range(1.8, 3.0))
+			_b(root, Vector3(p.x, sz.y * 0.5 - 0.1, p.y), sz, Color(0.55, 0.54, 0.5), Vector3(0, rng.randf() * PI, 0), "concrete", 0.4)
+			_blk(p3, 3.4, 3.4)
+		else:
+			var yaw := rng.randf() * PI
+			_sandbags(root, p3, 4, yaw)
+			_blk(p3, 3.6, 3.6)
+		made += 1
+
+	# tibbiy qutilar: ochiq joylarga ham
+	tries = 0
+	var extra := 0
+	while extra < 22 and tries < 800:
+		tries += 1
+		var kp := Vector2(rng.randf_range(-92.0, 92.0), rng.randf_range(-92.0, 92.0))
+		if br_blocked(kp, 2.5, true):
+			continue
+		br_kits.append(Vector3(kp.x, 0, kp.y))
+		extra += 1
+
+	# tushish nuqtalari: xarita 8x8 katakka bo'linadi, 50 ta katakka bittadan
+	var cells: Array = []
+	for gx in 8:
+		for gz in 8:
+			cells.append(Vector2i(gx, gz))
+	cells.shuffle()
+	for cell in cells:
+		if br_spawns.size() >= 50:
+			break
+		var base := Vector2(-92.0 + float(cell.x) * 26.3, -92.0 + float(cell.y) * 26.3)
+		for k in 12:
+			var sp2 := base + Vector2(randf_range(-9.0, 9.0), randf_range(-9.0, 9.0))
+			if not br_blocked(sp2, 2.0, true):
+				br_spawns.append(Vector3(sp2.x, 0.3, sp2.y))
+				break
+	tries = 0
+	while br_spawns.size() < 50 and tries < 1000:
+		tries += 1
+		var sp3 := Vector2(randf_range(-92.0, 92.0), randf_range(-92.0, 92.0))
+		if not br_blocked(sp3, 2.0, true):
+			br_spawns.append(Vector3(sp3.x, 0.3, sp3.y))
+
+	if quality >= 1:
+		_clouds(root)
+	if quality <= 1:
+		_merge_static(root)
+	return [Vector3(0, 0.1, 0)]

@@ -40,6 +40,8 @@ func _ready() -> void:
 		if int(s.peer) == my_peer:
 			Actor.my_team = int(s.team)
 	waypoints = Arena.build(self)
+	if mode == "br":
+		_br_plane_setup()
 	_build_sounds()
 	get_tree().create_timer(0.5).timeout.connect(_prewarm)
 	for s in setup:
@@ -51,6 +53,8 @@ func _ready() -> void:
 	layer.add_child(hud)
 	hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if mode == "br":
+		_br_init()
 
 
 var _dyn_base := 1.0
@@ -128,12 +132,18 @@ func _spawn(s: Dictionary) -> void:
 	a.team = int(s.team)
 	a.char_id = int(s.char)
 	a.peer = int(s.peer)
+	a.squad = int(s.get("squad", int(s.team)))
 	a.name = "A%d" % a.aid
 	a.is_local = (a.peer != 0 and a.peer == my_peer)
 	a.ai_on = (a.peer == 0 and is_host)
 	a.display_name = ("BOT %d" % (a.aid + 1)) if a.peer == 0 else ("DO'ST %d" % (a.aid + 1))
 	add_child(a)
-	a.init_actor(s.pos, float(s.yaw))
+	var spos: Vector3 = s.pos
+	var syaw := float(s.yaw)
+	if mode == "br":
+		spos = plane_pos  # hamma samolyotda boshlaydi
+		syaw = atan2(-plane_dir.x, -plane_dir.z)
+	a.init_actor(spos, syaw)
 	actors[a.aid] = a
 	if a.is_local:
 		local = a
@@ -153,7 +163,9 @@ func to_host(m: String, args: Array = []) -> void:
 		callv("rpc_id", [1, m] + args)
 
 
-func random_waypoint(team: int) -> Vector3:
+func random_waypoint(team: int, from := Vector3.ZERO, sq := -1) -> Vector3:
+	if mode == "br":
+		return _br_waypoint(from, sq)
 	var enemy_sign := -1.0 if team == 0 else 1.0
 	for i in 6:
 		var p: Vector3 = waypoints[randi() % waypoints.size()]
@@ -183,7 +195,7 @@ func shoot_ray(a: Actor, origin: Vector3, dir: Vector3, w: Dictionary, dmg_mul: 
 	if not r.is_empty():
 		end = r.position
 		var c = r.collider
-		if c is Actor and c.team != a.team and c.alive:
+		if c is Actor and a.is_enemy(c) and c.alive:
 			hit_aid = c.aid
 			head = r.position.y > c.global_position.y + 1.45 - 0.5 * c.crouch_k
 			dmg = int(round(float(w.dmg) * (2.0 if head else 1.0) * dmg_mul))
@@ -254,7 +266,7 @@ func _explode(aid: int, p: Vector3) -> void:
 		return
 	var from := p + Vector3(0, 0.3, 0)
 	for v in actors.values():
-		if not v.alive or v.team == thrower.team:
+		if not v.alive or not thrower.is_enemy(v):
 			continue
 		var at: Vector3 = v.global_position if (v.is_local or v.ai_on) else v.net_pos
 		var target := at + Vector3(0, 1.0, 0)
@@ -275,7 +287,7 @@ func place_mark(a: Actor) -> void:
 	if r.is_empty():
 		return
 	var target := -1
-	if r.collider is Actor and r.collider.team != a.team:
+	if r.collider is Actor and a.is_enemy(r.collider):
 		target = r.collider.aid
 	to_host("on_mark", [a.aid, r.position, target])
 
@@ -307,6 +319,8 @@ func _physics_process(delta: float) -> void:
 		count_t -= delta
 		if count_t <= 0.0:
 			frozen = false
+	if mode == "br":
+		_br_tick(delta)
 	if not net_on:
 		return
 	sync_t -= delta
@@ -426,15 +440,20 @@ func apply_damage(vid: int, dmg: int, kid: int, head: bool, nade := false, src :
 	var v: Actor = actors.get(vid)
 	if v == null or not v.alive or v.inv_t > 0.0:
 		return
+	if mode == "br":
+		_br_damage(v, dmg, kid, head, nade, src)
+		return
 	var nhp := maxi(0, v.hp - dmg)
 	bc("hp_update", [vid, nhp, kid, head])
 	if nhp > 0:
 		return
 	var k: Actor = actors.get(kid)
-	if k != null and k.team != v.team:
+	if mode != "br" and k != null and k.team != v.team:
 		scores[k.team] += 1
 	bc("died", [vid, kid, scores[0], scores[1], k.wpn if k != null else 0, head, nade, src])
-	if scores[0] >= KILL_LIMIT or scores[1] >= KILL_LIMIT:
+	if mode == "br":
+		_br_check_end()
+	elif scores[0] >= KILL_LIMIT or scores[1] >= KILL_LIMIT:
 		bc("match_end", [0 if scores[0] >= KILL_LIMIT else 1])
 	else:
 		get_tree().create_timer(4.0).timeout.connect(_respawn_later.bind(vid))
@@ -513,14 +532,21 @@ func died(vid: int, kid: int, s0: int, s1: int, kw: int, head: bool, nade := fal
 			from_pos = k.global_position
 	v.die(kw, head, nade, from_pos)
 	v.deaths += 1
-	if k != null and k.team != v.team:
+	if k != null and k.is_enemy(v):
 		k.kills += 1
 	for did in v.damagers:
 		var d: Actor = actors.get(did)
-		if d != null and did != kid and d.team != v.team:
+		if d != null and did != kid and d.is_enemy(v):
 			d.assists += 1
 	v.damagers.clear()
-	if k != null and k != v and k.team != v.team and k.alive:
+	if mode == "br":
+		br_alive = _br_count()
+		br_squads = _br_squads_alive()
+		if v.is_local:
+			br_place = br_squads + (0 if _br_squad_alive(v.squad) else 1)
+		if k == null:
+			hud.add_feed("%s halok bo'ldi" % v.display_name, Color(0.5, 0.75, 1.0))
+	if k != null and k != v and k.is_enemy(v) and k.alive:
 		# mukofot: jon va o'q to'ldiriladi
 		k.hp = mini(k.max_hp, k.hp + (60 if head else 35))
 		for wi in k.ammo.size():
@@ -562,6 +588,521 @@ func on_peer_left(pid: int) -> void:
 			a.is_local = false
 			a.ai_on = true
 			a.display_name = "BOT %d" % (a.aid + 1)
+
+
+# ---------------------------------------------------------------- battle royale
+# [kutish (s), qisqarish (s), oxirgi radius (m), zona zarari (HP/s)]
+const BR_PHASES := [
+	[30.0, 25.0, 85.0, 2], [25.0, 25.0, 58.0, 3], [20.0, 20.0, 36.0, 5],
+	[20.0, 20.0, 18.0, 8], [15.0, 20.0, 6.0, 12], [10.0, 15.0, 1.5, 20],
+]
+var zone_c := Vector2.ZERO
+var zone_r := 150.0
+var zone_from_c := Vector2.ZERO
+var zone_from_r := 150.0
+var zone_to_c := Vector2.ZERO
+var zone_to_r := 150.0
+var zone_phase := -1
+var zone_shrinking := false
+var zone_t := 0.0
+var zone_dps := 0
+var zone_tick := 1.0
+var br_alive := 50
+var br_place := 1
+var br_end_t := -1.0
+var br_check_t := 0.0
+var zone_mesh: MeshInstance3D = null
+var kits: Array = []  # {n: Node3D, p: Vector3, t: float}
+var br_squads := 10
+
+# samolyot
+var plane_on := false
+var plane_pos := Vector3.ZERO
+var plane_dir := Vector3.FORWARD
+var plane_c := Vector3.ZERO  # yo'lning markaziy nuqtasi
+var plane_s := 0.0           # markazdan masofa
+var plane_node: Node3D = null
+var squad_target: Array = []
+var squad_go: Array = []
+var squad_range: Array = []
+
+
+func _br_init() -> void:
+	br_alive = actors.size()
+	br_squads = _br_squads_alive()
+	count_t = 1.5
+	for a in actors.values():
+		a.enter_plane()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 1.0
+	cm.bottom_radius = 1.0
+	cm.height = 1.0
+	cm.radial_segments = 72
+	cm.rings = 1
+	cm.cap_top = false
+	cm.cap_bottom = false
+	var zm := StandardMaterial3D.new()
+	zm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	zm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	zm.cull_mode = BaseMaterial3D.CULL_DISABLED
+	zm.albedo_color = Color(0.2, 0.5, 1.0, 0.22)
+	zm.disable_fog = true
+	zone_mesh = MeshInstance3D.new()
+	zone_mesh.mesh = cm
+	zone_mesh.material_override = zm
+	zone_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(zone_mesh)
+	_br_zone_visual()
+	# tibbiy qutilar
+	var white := StandardMaterial3D.new()
+	white.albedo_color = Color(0.95, 0.95, 0.95)
+	var red := StandardMaterial3D.new()
+	red.albedo_color = Color(0.9, 0.1, 0.1)
+	for kp in Arena.br_kits:
+		var n := Node3D.new()
+		var b1 := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.6, 0.4, 0.45)
+		b1.mesh = bm
+		b1.material_override = white
+		n.add_child(b1)
+		var b2 := MeshInstance3D.new()
+		var bm2 := BoxMesh.new()
+		bm2.size = Vector3(0.45, 0.06, 0.12)
+		b2.mesh = bm2
+		b2.material_override = red
+		b2.position = Vector3(0, 0.21, 0)
+		n.add_child(b2)
+		var b3 := MeshInstance3D.new()
+		var bm3 := BoxMesh.new()
+		bm3.size = Vector3(0.12, 0.06, 0.38)
+		b3.mesh = bm3
+		b3.material_override = red
+		b3.position = Vector3(0, 0.21, 0)
+		n.add_child(b3)
+		var kpos: Vector3 = kp
+		n.position = kpos + Vector3(0, 0.45, 0)
+		add_child(n)
+		kits.append({"n": n, "p": kpos, "t": 0.0})
+	_br_next_phase()
+
+
+func _br_zone_visual() -> void:
+	if zone_mesh == null:
+		return
+	zone_mesh.position = Vector3(zone_c.x, 60.0, zone_c.y)
+	zone_mesh.scale = Vector3(maxf(zone_r, 0.5), 120.0, maxf(zone_r, 0.5))
+
+
+func _br_next_phase() -> void:
+	zone_phase += 1
+	if zone_phase >= BR_PHASES.size():
+		zone_phase = BR_PHASES.size()
+		return
+	var ph: Array = BR_PHASES[zone_phase]
+	zone_shrinking = false
+	zone_t = float(ph[0])
+	zone_from_c = zone_c
+	zone_from_r = zone_r
+	var nr := float(ph[2])
+	var maxoff := maxf(0.0, zone_r - nr)
+	var ang := randf() * TAU
+	var nc := zone_c + Vector2(cos(ang), sin(ang)) * randf() * maxoff * 0.8
+	var lim := maxf(0.0, Arena.BR_HALF - nr)
+	zone_to_c = Vector2(clampf(nc.x, -lim, lim), clampf(nc.y, -lim, lim))
+	zone_to_r = nr
+	zone_dps = int(ph[3])
+
+
+func _br_count() -> int:
+	var n := 0
+	for a in actors.values():
+		if a.alive:
+			n += 1
+	return n
+
+
+func _br_outside(p: Vector3) -> bool:
+	return Vector2(p.x, p.z).distance_to(zone_c) > zone_r
+
+
+func _br_tick(delta: float) -> void:
+	if frozen or match_over:
+		return
+	_br_plane_tick(delta)
+	_br_revive_tick(delta)
+	# zona qisqarishi (samolyot uchib o'tguncha kutadi)
+	if zone_phase < BR_PHASES.size() and not plane_on:
+		zone_t -= delta
+		if zone_shrinking:
+			var dur := float(BR_PHASES[zone_phase][1])
+			var k := 1.0 - clampf(zone_t / dur, 0.0, 1.0)
+			zone_c = zone_from_c.lerp(zone_to_c, k)
+			zone_r = lerpf(zone_from_r, zone_to_r, k)
+			if zone_t <= 0.0:
+				zone_c = zone_to_c
+				zone_r = zone_to_r
+				_br_next_phase()
+		elif zone_t <= 0.0:
+			zone_shrinking = true
+			zone_t = float(BR_PHASES[zone_phase][1])
+		_br_zone_visual()
+	# zona zarari (sekundiga bir marta)
+	zone_tick -= delta
+	if zone_tick <= 0.0:
+		zone_tick = 1.0
+		for a in actors.values():
+			if a.alive and a.drop_state == Actor.DROP_NONE and _br_outside(a.global_position):
+				apply_damage(a.aid, maxi(zone_dps, 1), -1, false)
+	# mahalliy o'yinchi o'lgach, bir ozdan keyin natija
+	if local != null and not local.alive:
+		if br_end_t < 0.0:
+			br_end_t = 4.0
+		br_end_t -= delta
+		if br_end_t <= 0.0 and not match_over:
+			bc("match_end", [1])
+			return
+	# tibbiy qutilar
+	br_check_t -= delta
+	if br_check_t > 0.0:
+		return
+	br_check_t = 0.25
+	for kt in kits:
+		if kt.t > 0.0:
+			kt.t -= 0.25
+			if kt.t <= 0.0:
+				kt.n.visible = true
+			continue
+		for a in actors.values():
+			if not a.alive or a.downed or a.drop_state != Actor.DROP_NONE or a.hp >= a.max_hp:
+				continue
+			var dx: float = a.global_position.x - kt.p.x
+			var dz: float = a.global_position.z - kt.p.z
+			if dx * dx + dz * dz < 2.4 and absf(a.global_position.y - kt.p.y) < 2.5:
+				a.hp = mini(a.max_hp, a.hp + 45)
+				kt.n.visible = false
+				kt.t = 45.0
+				if a.is_local:
+					hud.show_banner("+45 JON", 1.2)
+					play_sound("kill", a.global_position, -6.0)
+				break
+
+
+# ---------------------------------------------------------------- BR: jamoa, yotib qolish, ko'tarish
+func _br_has_healthy_mate(v: Actor) -> bool:
+	for o in actors.values():
+		if o != v and o.squad == v.squad and o.alive and not o.downed:
+			return true
+	return false
+
+
+func _br_squad_alive(sq: int) -> bool:
+	for a in actors.values():
+		if a.squad == sq and a.alive:
+			return true
+	return false
+
+
+func _br_squads_alive() -> int:
+	var seen := {}
+	for a in actors.values():
+		if a.alive:
+			seen[a.squad] = true
+	return seen.size()
+
+
+# eng yaqin yiqilgan jamoadosh (bot uni ko'tarishga boradi)
+func br_downed_mate(a: Actor) -> Actor:
+	var best: Actor = null
+	var bd := 1e9
+	for o in actors.values():
+		if o == a or o.squad != a.squad or not o.alive or not o.downed:
+			continue
+		var d: float = a.global_position.distance_to(o.global_position)
+		if d < bd:
+			bd = d
+			best = o
+	return best
+
+
+func _br_damage(v: Actor, dmg: int, kid: int, head: bool, nade: bool, src: Vector3) -> void:
+	if v.drop_state != Actor.DROP_NONE:
+		return  # havoda zarar tegmaydi
+	var k: Actor = actors.get(kid)
+	if k != null and k != v and k.squad == v.squad:
+		return  # jamoadoshga zarar yo'q
+	if v.downed:
+		var nd := v.down_hp - float(dmg)
+		bc("down_update", [v.aid, nd])
+		if nd > 0.0:
+			return
+	else:
+		var nhp := maxi(0, v.hp - dmg)
+		bc("hp_update", [v.aid, nhp, kid, head])
+		if nhp > 0:
+			return
+		if _br_has_healthy_mate(v):
+			bc("went_down", [v.aid, kid])
+			return
+	_br_final_death(v, kid, head, nade, src)
+
+
+func _br_final_death(v: Actor, kid: int, head: bool, nade: bool, src: Vector3) -> void:
+	var k: Actor = actors.get(kid)
+	var kw: int = k.wpn if k != null else 0
+	# oxirgi sog' jamoadosh yiqilsa, butun jamoa tugaydi
+	if not _br_has_healthy_mate(v):
+		for o in actors.values():
+			if o != v and o.squad == v.squad and o.alive and o.downed:
+				bc("died", [o.aid, kid, scores[0], scores[1], kw, false, false, Vector3.ZERO])
+	bc("died", [v.aid, kid, scores[0], scores[1], kw, head, nade, src])
+	_br_check_end()
+
+
+# yotgan jamoadoshni yonidagi sog' do'sti ko'taradi; ko'tarilmasa qon yo'qotadi
+func _br_revive_tick(delta: float) -> void:
+	for v in actors.values():
+		if not v.alive or not v.downed:
+			continue
+		var near: Actor = null
+		for o in actors.values():
+			if o == v or o.squad != v.squad or not o.alive or o.downed or o.drop_state != Actor.DROP_NONE:
+				continue
+			if o.global_position.distance_to(v.global_position) < Actor.REVIVE_DIST:
+				near = o
+				break
+		v.reviver = near
+		if near != null:
+			v.revive_p += delta / Actor.REVIVE_TIME
+			if v.revive_p >= 1.0:
+				bc("revived", [v.aid])
+		else:
+			v.revive_p = maxf(0.0, v.revive_p - delta * 0.6)
+			v.bleed_t -= delta
+			if v.bleed_t <= 0.0:
+				v.bleed_t = 1.0
+				apply_damage(v.aid, int(Actor.BLEED_DPS), -1, false)
+				if match_over:
+					return
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func went_down(vid: int, kid: int) -> void:
+	var v: Actor = actors.get(vid)
+	if v == null or not v.alive:
+		return
+	v.go_down()
+	var k: Actor = actors.get(kid)
+	if v.is_local:
+		hud.show_banner("YOTIB QOLDINGIZ!", 3.0)
+		play_sound("hurt", v.global_position, 0.0)
+	hud.add_feed("%s yiqildi" % v.display_name, Color(1.0, 0.6, 0.3))
+	if k != null and k.is_local and k != v:
+		hud.show_banner("%s YIQITILDI" % v.display_name, 1.4)
+
+
+@rpc("any_peer", "call_remote", "unreliable")
+func down_update(vid: int, nd: float) -> void:
+	var v: Actor = actors.get(vid)
+	if v == null:
+		return
+	v.down_hp = nd
+	if v.is_local:
+		hud.hurt_t = 0.3
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func revived(vid: int) -> void:
+	var v: Actor = actors.get(vid)
+	if v == null or not v.alive:
+		return
+	v.stand_up()
+	if v.is_local:
+		hud.show_banner("DO'STINGIZ KO'TARDI!", 2.0)
+		play_sound("kill", v.global_position, -6.0)
+	hud.add_feed("%s ko'tarildi" % v.display_name, Color(0.5, 1.0, 0.6))
+
+
+# ---------------------------------------------------------------- BR: samolyot
+func _br_plane_setup() -> void:
+	var ang := randf() * TAU
+	plane_dir = Vector3(cos(ang), 0.0, sin(ang))
+	var perp := Vector3(-plane_dir.z, 0.0, plane_dir.x)
+	plane_c = perp * randf_range(-30.0, 30.0)
+	plane_s = -Actor.PLANE_HALF_LEN
+	plane_pos = plane_c + plane_dir * plane_s + Vector3(0, Actor.PLANE_ALT, 0)
+	plane_on = true
+	# har bir jamoa uchun tushish nuqtasi: samolyot yo'lidan juda uzoq bo'lmasin
+	var cands: Array = []
+	for p in Arena.br_spawns:
+		var pv: Vector3 = p
+		var rel := pv - plane_c
+		if absf(rel.z * plane_dir.x - rel.x * plane_dir.z) <= 70.0:
+			cands.append(pv)
+	cands.shuffle()
+	var chosen: Array = []
+	for p in cands:
+		var pv2: Vector3 = p
+		var ok := true
+		for q in chosen:
+			var qv: Vector3 = q
+			if Vector2(pv2.x - qv.x, pv2.z - qv.z).length() < 22.0:
+				ok = false
+				break
+		if ok:
+			chosen.append(pv2)
+		if chosen.size() >= 10:
+			break
+	while chosen.size() < 10 and cands.size() > 0:
+		chosen.append(cands[randi() % cands.size()])
+	if chosen.is_empty():
+		chosen.append(Vector3(0, 0.3, 0))
+	squad_target.clear()
+	squad_go.clear()
+	squad_range.clear()
+	for k in 10:
+		squad_target.append(chosen[k % chosen.size()])
+		squad_go.append(false)
+		squad_range.append(randf_range(85.0, 95.0))
+	plane_node = _build_plane()
+	plane_node.global_position = plane_pos
+
+
+func _build_plane() -> Node3D:
+	var n := Node3D.new()
+	add_child(n)
+	var body := StandardMaterial3D.new()
+	body.albedo_color = Color(0.78, 0.8, 0.84)
+	var dark := StandardMaterial3D.new()
+	dark.albedo_color = Color(0.2, 0.26, 0.36)
+	var fus := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 1.3
+	cm.bottom_radius = 1.3
+	cm.height = 16.0
+	cm.radial_segments = 12
+	fus.mesh = cm
+	fus.material_override = body
+	fus.rotation.x = PI * 0.5
+	n.add_child(fus)
+	var nose := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 1.3
+	sm.height = 2.6
+	sm.radial_segments = 12
+	sm.rings = 6
+	nose.mesh = sm
+	nose.material_override = body
+	nose.position = Vector3(0, 0, -8.0)
+	n.add_child(nose)
+	var parts := [
+		[Vector3(22.0, 0.3, 3.2), Vector3(0, -0.2, 0.5), body],
+		[Vector3(7.0, 0.25, 2.0), Vector3(0, 0.3, 7.2), body],
+		[Vector3(0.25, 3.0, 2.2), Vector3(0, 1.8, 7.0), body],
+		[Vector3(1.8, 0.6, 1.2), Vector3(0, 0.75, -6.4), dark],
+	]
+	for pt in parts:
+		var mi := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = pt[0]
+		mi.mesh = bm
+		mi.position = pt[1]
+		mi.material_override = pt[2]
+		n.add_child(mi)
+	for c in n.get_children():
+		(c as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	n.rotation.y = atan2(-plane_dir.x, -plane_dir.z)
+	return n
+
+
+func _br_plane_tick(delta: float) -> void:
+	if not plane_on:
+		return
+	plane_s += Actor.PLANE_SPEED * delta
+	plane_pos = plane_c + plane_dir * plane_s + Vector3(0, Actor.PLANE_ALT, 0)
+	if plane_node != null:
+		plane_node.global_position = plane_pos
+	# bot jamoalar o'z nuqtasiga yaqinlashganda sakraydi
+	if plane_s > -105.0:
+		for k in range(1, 10):
+			if squad_go[k]:
+				continue
+			var t: Vector3 = squad_target[k]
+			if Vector2(plane_pos.x - t.x, plane_pos.z - t.z).length() <= float(squad_range[k]):
+				squad_go[k] = true
+	if plane_s >= Actor.EJECT_S:
+		for a in actors.values():
+			if a.alive and a.drop_state == Actor.DROP_PLANE:
+				a._leave_plane()
+	if plane_s >= Actor.PLANE_HALF_LEN:
+		plane_on = false
+		if plane_node != null:
+			plane_node.queue_free()
+			plane_node = null
+
+
+func bot_should_jump(a: Actor, delta: float) -> bool:
+	var go := false
+	if a.squad == 0:
+		go = local != null and local.drop_state != Actor.DROP_PLANE
+	else:
+		go = bool(squad_go[a.squad])
+	if not go:
+		return false
+	a.drop_delay -= delta
+	return a.drop_delay <= 0.0
+
+
+# parashutdagi bot qayerga uchadi
+func drop_goal(a: Actor) -> Vector3:
+	var base: Vector3
+	if a.squad == 0 and local != null and local.alive:
+		base = local.global_position
+	else:
+		base = squad_target[a.squad]
+	var ang := float(a.aid % 5) / 5.0 * TAU + float(a.squad)
+	return base + Vector3(cos(ang), 0.0, sin(ang)) * 7.0
+
+
+# oxirgi tirik qolgan jamoa g'olib
+func _br_check_end() -> void:
+	if match_over:
+		return
+	br_squads = _br_squads_alive()
+	if br_squads <= 1:
+		var win := local != null and local.alive and br_squads == 1
+		if win:
+			br_place = 1
+		bc("match_end", [0 if win else 1])
+
+
+# bot uchun mo'ljal: zona ichidan tasodifiy nuqta
+func _br_waypoint(from: Vector3, sq := -1) -> Vector3:
+	var f2 := Vector2(from.x, from.z)
+	# ko'pincha jamoadoshlari yonida yuradi
+	if sq >= 0 and randf() < 0.7:
+		var mates: Array = []
+		for o in actors.values():
+			if o.squad == sq and o.alive and not o.downed and o.drop_state == Actor.DROP_NONE and o.global_position.distance_to(from) > 3.0:
+				mates.append(o)
+		if mates.size() > 0:
+			var m: Actor = mates[randi() % mates.size()]
+			var mp := Vector2(m.global_position.x, m.global_position.z) + Vector2(randf_range(-9.0, 9.0), randf_range(-9.0, 9.0))
+			if not Arena.br_blocked(mp, 1.2) and mp.distance_to(zone_c) < zone_r * 0.9:
+				return Vector3(mp.x, 0.1, mp.y)
+	var inside := f2.distance_to(zone_to_c) < zone_to_r * 0.85 and f2.distance_to(zone_c) < zone_r * 0.85
+	for i in 10:
+		var p: Vector2
+		if inside and randf() < 0.75:
+			p = f2 + Vector2(randf_range(-32.0, 32.0), randf_range(-32.0, 32.0))
+			if p.distance_to(zone_c) > zone_r * 0.9 or p.distance_to(zone_to_c) > zone_to_r * 0.95:
+				continue
+		else:
+			var ang := randf() * TAU
+			p = zone_to_c + Vector2(cos(ang), sin(ang)) * randf() * zone_to_r * 0.8
+		if not Arena.br_blocked(p, 1.2):
+			return Vector3(p.x, 0.1, p.y)
+	return Vector3(zone_to_c.x, 0.1, zone_to_c.y)
 
 
 # ---------------------------------------------------------------- fx

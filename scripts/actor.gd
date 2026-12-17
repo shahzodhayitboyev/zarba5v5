@@ -85,6 +85,38 @@ var kills := 0
 var deaths := 0
 var assists := 0
 var damagers := {}  # kim zarar yetkazdi (assist uchun)
+
+# ---- battle royale: jamoa, samolyotdan tushish, yotib qolish (downed)
+const DROP_NONE := 0
+const DROP_PLANE := 1
+const DROP_FALL := 2
+const DROP_CHUTE := 3
+const PLANE_SPEED := 17.0      # samolyot tezligi (m/s)
+const PLANE_ALT := 150.0       # samolyot balandligi
+const PLANE_HALF_LEN := 130.0  # yo'lning yarmi (markazdan)
+const EJECT_S := 112.0         # shu joyga yetganda hamma majburan sakraydi
+const FALL_V := 38.0           # erkin tushish tezligi
+const FALL_H := 18.0           # erkin tushishda gorizontal tezlik
+const CHUTE_V := 7.0           # parashutda tushish tezligi
+const CHUTE_H := 10.0          # parashutda gorizontal tezlik
+const CHUTE_Y := 40.0          # shu balandlikda parashut o'zi ochiladi
+const DOWN_HP := 100.0         # yotib qolganda "qon" miqdori
+const BLEED_DPS := 4.0         # yotganda sekundiga yo'qotadigan qon
+const REVIVE_TIME := 4.0       # do'st ko'tarish vaqti (s)
+const REVIVE_DIST := 2.8
+const CRAWL_SPEED := 1.3
+var squad := 0
+var drop_state := 0
+var drop_delay := 0.0
+var chute: Node3D = null
+var downed := false
+var down_hp := 0.0
+var revive_p := 0.0
+var bleed_t := 1.0
+var reviver: Actor = null
+var ai_mate: Actor = null
+var _jump_prev := false
+var _pose_on := false
 var step_t := 0.0
 var tag: Label3D
 var swing_t := 0.0
@@ -708,6 +740,9 @@ func init_actor(pos: Vector3, yw: float) -> void:
 	if ai_on:
 		var r := randf()
 		wpn = 0 if r < 0.2 else (1 if r < 0.82 else 2)
+		if game.mode == "br":
+			wpn = 0 if r < 0.12 else (1 if r < 0.5 else (2 if r < 0.88 else 4))
+			ai_think_t = randf() * 0.35
 	_set_model_weapon()
 	if not is_local:
 		tag = Label3D.new()
@@ -859,6 +894,17 @@ func _physics_process(delta: float) -> void:
 		_ai(delta)
 	else:
 		_puppet(delta)
+	# battle royale: uzoqdagi o'yinchilarni chizmaymiz va animatsiya qilmaymiz (50 ta o'yinchi uchun)
+	if game.mode == "br" and not is_local and alive and game.local != null:
+		if drop_state == DROP_PLANE:
+			model.visible = false
+			return
+		var far: bool = global_position.distance_squared_to(game.local.global_position) > 130.0 * 130.0
+		model.visible = not far
+		if chute != null and is_instance_valid(chute):
+			chute.visible = not far
+		if far:
+			return
 	_animate(delta)
 
 
@@ -901,6 +947,12 @@ func _local(delta: float) -> void:
 		velocity = Vector3.ZERO
 		hud.consume_look()
 		hud.fire_edge = false
+		return
+	if drop_state != DROP_NONE:
+		_drop_local(delta)
+		return
+	if downed:
+		_downed_local(delta)
 		return
 	velocity.y -= GRAV * delta
 	if not alive or game.frozen:
@@ -995,7 +1047,7 @@ func nade_velocity() -> Vector3:
 
 
 func throw_nade() -> void:
-	if not alive or nades <= 0:
+	if not alive or nades <= 0 or downed or drop_state != DROP_NONE:
 		return
 	nades -= 1
 	game.to_host("on_nade", [aid, nade_origin(), nade_velocity()])
@@ -1003,7 +1055,7 @@ func throw_nade() -> void:
 
 func try_fire() -> void:
 	var w: Dictionary = W[wpn]
-	if fire_cd > 0.0 or reload_t > 0.0 or not alive:
+	if fire_cd > 0.0 or reload_t > 0.0 or not alive or downed or drop_state != DROP_NONE:
 		return
 	if wpn == 3:
 		# pichoq: animatsiya boshlanadi, zarba harakat o'rtasida tushadi
@@ -1089,6 +1141,8 @@ func _apply_crouch(delta: float) -> void:
 	var tgt := 1.0 if (crouched and alive) else 0.0
 	crouch_k = move_toward(crouch_k, tgt, delta * 10.0)
 	var h := lerpf(1.8, 1.2, crouch_k)
+	if downed:
+		h = 0.8
 	if absf(h - _cap_h) < 0.001:
 		return
 	_cap_h = h
@@ -1097,7 +1151,7 @@ func _apply_crouch(delta: float) -> void:
 	var sc: float = CHARS[char_id].scale
 	model.scale = Vector3.ONE * sc
 	if is_local and alive:
-		cam.position.y = lerpf(1.62, 1.1, crouch_k)
+		cam.position.y = 0.5 if downed else lerpf(1.62, 1.1, crouch_k)
 
 
 func start_reload() -> void:
@@ -1137,6 +1191,7 @@ func _animate(delta: float) -> void:
 	var sp := Vector2(vel.x, vel.z).length()
 	moving = sp > 0.6 and alive
 	_apply_crouch(delta)
+	_pose_override(delta)
 	if moving:
 		var local_v := global_transform.basis.inverse() * Vector3(vel.x, 0, vel.z)
 		var dir := local_v.normalized()
@@ -1257,7 +1312,7 @@ func _animate(delta: float) -> void:
 		var ek := smoothstep(0.0, 1.0, zoom_k)
 		if alive:
 			cam.fov = lerpf(GameSettings.fov, ZOOM_FOV[wpn], ek)
-			view_gun.visible = not (wpn == 4 and zoom_k > 0.8) and not (view_nade != null and view_nade.visible)
+			view_gun.visible = drop_state == DROP_NONE and not downed and not (wpn == 4 and zoom_k > 0.8) and not (view_nade != null and view_nade.visible)
 		if wpn == 1 or wpn == 2 or wpn == 4:
 			var aim := Vector3(0.0, -float(SIGHT_Y[wpn]) * 0.68, -0.32 + kick_s * 0.035)
 			view_gun.position = view_gun.position.lerp(aim, ek)
@@ -1304,6 +1359,10 @@ func show_flash() -> void:
 
 # ---------------------------------------------------------------- life
 func die(kw := 1, head := false, nade := false, src := Vector3.ZERO) -> void:
+	var was_down := downed
+	downed = false
+	reviver = null
+	revive_p = 0.0
 	alive = false
 	crouched = false
 	col.set_deferred("disabled", true)
@@ -1349,6 +1408,9 @@ func die(kw := 1, head := false, nade := false, src := Vector3.ZERO) -> void:
 		tw.tween_property(cam, "rotation:x", pitch_t, death_dur)
 	else:
 		_begin_death_fall()
+		if was_down:
+			# allaqachon yotgan edi: yiqilish animatsiyasi o'tkazib yuboriladi
+			death_t = death_dur + 0.5
 
 
 # zarba kuchi va yo'nalishiga qarab yiqilishni rejalashtirish
@@ -1629,6 +1691,230 @@ func _death_anim(delta: float) -> void:
 	model.global_transform = Transform3D(bas, pos)
 
 
+# ---------------------------------------------------------------- battle royale: tushish va yotib qolish
+func enter_plane() -> void:
+	drop_state = DROP_PLANE
+	drop_delay = randf_range(0.2, 1.6)
+	col.set_deferred("disabled", true)
+	velocity = Vector3.ZERO
+	var dd: Vector3 = game.plane_dir
+	yaw = atan2(-dd.x, -dd.z)
+	rotation.y = yaw
+	net_yaw = yaw
+	pitch = -0.4 if is_local else 0.0
+	model.visible = false
+	_drop_plane_follow()
+
+
+# samolyot ostida turamiz (kamera pastga qaraydi, botlar ko'rinmaydi)
+func _drop_plane_follow() -> void:
+	global_position = game.plane_pos + Vector3(0, -5.0, 0)
+	velocity = Vector3.ZERO
+	net_pos = global_position
+	prev_pos = global_position
+
+
+func _leave_plane() -> void:
+	if drop_state != DROP_PLANE:
+		return
+	drop_state = DROP_FALL
+	col.set_deferred("disabled", false)
+	var dd: Vector3 = game.plane_dir
+	velocity = dd * PLANE_SPEED * 0.6 + Vector3(0, -3.0, 0)
+	if not is_local:
+		model.visible = true
+
+
+func _open_chute() -> void:
+	if drop_state != DROP_FALL:
+		return
+	drop_state = DROP_CHUTE
+	_build_chute()
+
+
+func _land() -> void:
+	drop_state = DROP_NONE
+	if chute != null and is_instance_valid(chute):
+		chute.queue_free()
+	chute = null
+	velocity = Vector3.ZERO
+	inv_t = 1.0
+	if is_local:
+		game.hud.show_banner("TUSHDINGIZ!", 1.2)
+
+
+func _build_chute() -> void:
+	if chute != null:
+		return
+	chute = Node3D.new()
+	var cmat := StandardMaterial3D.new()
+	cmat.albedo_color = Color.from_hsv(float(squad) / 10.0, 0.75, 1.0)
+	cmat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var dome := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 2.3
+	sm.height = 2.3
+	sm.is_hemisphere = true
+	sm.radial_segments = 16
+	sm.rings = 6
+	dome.mesh = sm
+	dome.material_override = cmat
+	dome.position = Vector3(0, 3.6, 0)
+	dome.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	chute.add_child(dome)
+	var lmat := StandardMaterial3D.new()
+	lmat.albedo_color = Color(0.9, 0.9, 0.9)
+	for i in 4:
+		var ang := float(i) / 4.0 * TAU + 0.78
+		var top := Vector3(cos(ang) * 2.2, 3.6, sin(ang) * 2.2)
+		var bot := Vector3(cos(ang) * 0.18, 1.5, sin(ang) * 0.18)
+		chute.add_child(_chute_line(top, bot, lmat))
+	add_child(chute)
+
+
+func _chute_line(a: Vector3, b: Vector3, m: Material) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 0.012
+	cm.bottom_radius = 0.012
+	cm.height = a.distance_to(b)
+	cm.radial_segments = 4
+	cm.rings = 1
+	mi.mesh = cm
+	mi.material_override = m
+	mi.position = (a + b) * 0.5
+	mi.basis = Basis(Quaternion(Vector3.UP, (b - a).normalized()))
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return mi
+
+
+# havoda uchish: dir = gorizontal yo'nalish (0..1), open_now = parashutni hozir ochish
+func _drop_fly(delta: float, dir: Vector3, open_now: bool) -> void:
+	var fall := drop_state == DROP_FALL
+	var hs: float = FALL_H if fall else CHUTE_H
+	var k := minf(1.0, delta * 2.5)
+	velocity.x = lerpf(velocity.x, dir.x * hs, k)
+	velocity.z = lerpf(velocity.z, dir.z * hs, k)
+	var vt: float = FALL_V if fall else CHUTE_V
+	velocity.y = move_toward(velocity.y, -vt, (45.0 if fall else 30.0) * delta)
+	move_and_slide()
+	if is_on_floor():
+		_land()
+	elif fall and (open_now or global_position.y <= CHUTE_Y):
+		_open_chute()
+
+
+func _drop_local(delta: float) -> void:
+	var hud = game.hud
+	hud.fire_edge = false
+	var mv: Vector2 = hud.move_vec
+	if Input.is_key_pressed(KEY_W): mv.y += 1.0
+	if Input.is_key_pressed(KEY_S): mv.y -= 1.0
+	if Input.is_key_pressed(KEY_D): mv.x += 1.0
+	if Input.is_key_pressed(KEY_A): mv.x -= 1.0
+	mv = mv.limit_length(1.0)
+	var jh: bool = hud.jump_held or Input.is_key_pressed(KEY_SPACE)
+	var jp := jh and not _jump_prev
+	_jump_prev = jh
+	if drop_state == DROP_PLANE:
+		_drop_plane_follow()
+		if jp and not game.frozen:
+			_leave_plane()
+		return
+	var dir := global_transform.basis.x * mv.x - global_transform.basis.z * mv.y
+	_drop_fly(delta, dir, jp)
+
+
+func _drop_ai(delta: float) -> void:
+	if drop_state == DROP_PLANE:
+		_drop_plane_follow()
+		if not game.frozen and game.bot_should_jump(self, delta):
+			_leave_plane()
+		return
+	var to: Vector3 = game.drop_goal(self) - global_position
+	to.y = 0.0
+	var dist := to.length()
+	var dir := Vector3.ZERO
+	if dist > 0.5:
+		dir = to / dist * clampf(dist / 10.0, 0.0, 1.0)
+		yaw = lerp_angle(yaw, atan2(-to.x, -to.z), minf(1.0, delta * 3.0))
+		rotation.y = yaw
+	_drop_fly(delta, dir, false)
+
+
+func _downed_local(delta: float) -> void:
+	var hud = game.hud
+	hud.fire_edge = false
+	velocity.y -= GRAV * delta
+	var mv: Vector2 = hud.move_vec
+	if Input.is_key_pressed(KEY_W): mv.y += 1.0
+	if Input.is_key_pressed(KEY_S): mv.y -= 1.0
+	if Input.is_key_pressed(KEY_D): mv.x += 1.0
+	if Input.is_key_pressed(KEY_A): mv.x -= 1.0
+	mv = mv.limit_length(1.0)
+	var dir := global_transform.basis.x * mv.x - global_transform.basis.z * mv.y
+	velocity.x = dir.x * CRAWL_SPEED
+	velocity.z = dir.z * CRAWL_SPEED
+	_move_step(delta)
+
+
+# yiqilish: o'lmaydi, yotib qoladi. Do'sti kelib ko'tarishi mumkin
+func go_down() -> void:
+	downed = true
+	down_hp = DOWN_HP
+	hp = 0
+	revive_p = 0.0
+	bleed_t = 1.0
+	crouched = false
+	reload_t = 0.0
+	velocity = Vector3.ZERO
+	if is_local:
+		set_zoom(false)
+		zoom_k = 0.0
+		cam.fov = GameSettings.fov
+		view_gun.visible = false
+	if tag != null:
+		tag.text = display_name + "  (YORDAM!)"
+	if ai_on:
+		ai_target = null
+		ai_vis = false
+
+
+func stand_up() -> void:
+	downed = false
+	hp = maxi(1, int(round(float(max_hp) * 0.4)))
+	revive_p = 0.0
+	reviver = null
+	inv_t = 1.5
+	if tag != null:
+		tag.text = display_name
+
+
+# yotgan / sakrab tushayotgan holatda model vaziyati (silliq o'tadi)
+func _pose_override(delta: float) -> void:
+	var rx := 0.0
+	var py := 0.0
+	var pz := 0.0
+	if downed:
+		rx = -1.45
+		py = 0.25
+		pz = 0.9
+	elif drop_state == DROP_FALL:
+		rx = -1.3
+		py = 0.4
+		pz = 0.5
+	var active := rx != 0.0
+	if not active and not _pose_on:
+		return
+	var k := minf(1.0, delta * 10.0)
+	model.rotation.x = lerpf(model.rotation.x, rx, k)
+	model.position = model.position.lerp(Vector3(0.0, py, pz), k)
+	_pose_on = active or absf(model.rotation.x) > 0.01 or model.position.length() > 0.01
+	if not _pose_on:
+		model.rotation.x = 0.0
+		model.position = Vector3.ZERO
+
+
 func respawn(pos: Vector3, yw: float) -> void:
 	alive = true
 	hp = max_hp
@@ -1683,6 +1969,15 @@ func respawn(pos: Vector3, yw: float) -> void:
 
 
 # ---------------------------------------------------------------- AI
+# Battle royale da faqat boshqa jamoa (squad) dushman; do'stlarga zarar tegmaydi
+func is_enemy(o: Actor) -> bool:
+	if o == self:
+		return false
+	if game.mode == "br":
+		return o.squad != squad
+	return o.team != team
+
+
 static func _adiff(a: float, b: float) -> float:
 	return wrapf(b - a + PI, 0.0, TAU) - PI
 
@@ -1704,6 +1999,16 @@ func _ai(delta: float) -> void:
 	if not alive:
 		velocity = Vector3.ZERO
 		return
+	if drop_state != DROP_NONE:
+		_drop_ai(delta)
+		return
+	if downed:
+		# yotgan bot: joyida yotadi, do'sti ko'tarishini kutadi
+		velocity.x = 0.0
+		velocity.z = 0.0
+		velocity.y -= GRAV * delta
+		move_and_slide()
+		return
 	velocity.y -= GRAV * delta
 	if not alive or game.frozen:
 		velocity.x = 0.0
@@ -1712,8 +2017,10 @@ func _ai(delta: float) -> void:
 		return
 	ai_think_t -= delta
 	if ai_think_t <= 0.0:
-		ai_think_t = 0.2
+		ai_think_t = 0.35 if game.mode == "br" else 0.2
 		_ai_pick_target()
+		if game.mode == "br":
+			ai_mate = game.br_downed_mate(self)
 	ai_strafe_t -= delta
 	if ai_strafe_t <= 0.0:
 		# botlar asosan joyida turib otadi, ba'zan sekin yonga siljiydi
@@ -1727,6 +2034,14 @@ func _ai(delta: float) -> void:
 	var move_dir := Vector3.ZERO
 	var cd: Dictionary = CHARS[char_id]
 	var spd: float = float(cd.speed) * 0.85
+	# battle royale: zonadan tashqarida bo'lsa markazga qarab yuguradi
+	var zone_goal := Vector3.ZERO
+	var out_zone := false
+	if game.mode == "br":
+		var zc: Vector2 = game.zone_c
+		if Vector2(global_position.x, global_position.z).distance_to(zc) > float(game.zone_r) - 2.0:
+			out_zone = true
+			zone_goal = Vector3(zc.x, global_position.y, zc.y)
 	var want_yaw := yaw
 	var turn_speed := 3.5
 	if ai_target != null and is_instance_valid(ai_target) and ai_target.alive:
@@ -1749,6 +2064,8 @@ func _ai(delta: float) -> void:
 		elif dist < pref - 4.0:
 			move_dir = -fwd * 0.7
 		move_dir += right * ai_strafe
+		if out_zone:
+			move_dir = (zone_goal - global_position).normalized()
 		pitch = lerpf(pitch, atan2(to.y, maxf(dist, 0.1)), minf(1.0, delta * 8.0))
 		ai_react -= delta
 		var err := absf(_adiff(yaw, want_yaw))
@@ -1756,9 +2073,21 @@ func _ai(delta: float) -> void:
 			_ai_shoot(ep, tp, dist)
 	else:
 		var to2 := ai_wp - global_position
+		if out_zone:
+			to2 = zone_goal - global_position
 		to2.y = 0.0
-		if ai_wp == Vector3.ZERO or to2.length() < 2.5:
-			ai_wp = game.random_waypoint(team)
+		if out_zone:
+			move_dir = to2.normalized()
+			want_yaw = atan2(-to2.x, -to2.z)
+		elif ai_mate != null and is_instance_valid(ai_mate) and ai_mate.alive and ai_mate.downed:
+			# yiqilgan do'stni ko'tarishga boradi
+			var to3 := ai_mate.global_position - global_position
+			to3.y = 0.0
+			want_yaw = atan2(-to3.x, -to3.z)
+			if to3.length() > 1.5:
+				move_dir = to3.normalized()
+		elif ai_wp == Vector3.ZERO or to2.length() < 2.5:
+			ai_wp = game.random_waypoint(team, global_position, squad)
 		else:
 			move_dir = to2.normalized()
 			want_yaw = atan2(-to2.x, -to2.z)
@@ -1781,7 +2110,7 @@ func _ai(delta: float) -> void:
 		if ai_stuck_t >= 1.0:
 			ai_stuck_t = 0.0
 			if global_position.distance_to(ai_last_pos) < 0.5:
-				ai_wp = game.random_waypoint(team)
+				ai_wp = game.random_waypoint(team, global_position, squad)
 				ai_turn = randf_range(1.0, 2.2) * (1.0 if randf() < 0.5 else -1.0)
 				ai_turn_t = 0.8
 			ai_last_pos = global_position
@@ -1812,7 +2141,7 @@ func _ai_pick_target() -> void:
 	var bd := 1e9
 	var eye := global_position + Vector3(0, 1.55, 0)
 	for a in game.actors.values():
-		if a.team == team or not a.alive:
+		if not is_enemy(a) or not a.alive or a.drop_state != DROP_NONE:
 			continue
 		var d := eye.distance_to(a.global_position)
 		if d < bd and d < 60.0 and game.los(eye, a.global_position + Vector3(0, 1.2, 0)):
@@ -2030,7 +2359,7 @@ func _update_tp(delta: float) -> void:
 		tp_on = want
 		tp_k = 1.0
 		view_cam().current = true
-	model.visible = tp_on
+	model.visible = tp_on and drop_state != DROP_PLANE
 	if not tp_on:
 		return
 	view_gun.visible = false

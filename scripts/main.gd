@@ -42,6 +42,19 @@ func _ready() -> void:
 	udp_listen.bind(DISC_PORT)
 
 
+# F11, Win+F11 va Win+Fn+F11 (hammasi F11 bo'lib keladi): to'liq ekranni yoqadi/o'chiradi
+func _input(e: InputEvent) -> void:
+	if not (OS.has_feature("windows") or OS.has_feature("linuxbsd")) or OS.has_feature("mobile"):
+		return
+	if e is InputEventKey and e.pressed and not e.echo and e.keycode == KEY_F11:
+		var m := DisplayServer.window_get_mode()
+		if m == DisplayServer.WINDOW_MODE_FULLSCREEN or m == DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN:
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+		else:
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+		get_viewport().set_input_as_handled()
+
+
 # ---------------------------------------------------------------- UI
 func _btn(txt: String, col: Color, cb: Callable, h := 46) -> Button:
 	var b := Button.new()
@@ -239,7 +252,7 @@ func _build_menu() -> void:
 	right.add_child(lobby_box)
 	lobby_label = _lbl("", 19)
 	lobby_box.add_child(lobby_label)
-	start_btn = _btn("O'YINNI BOSHLASH", Color(0.15, 0.6, 0.25), _show_maps.bind(_on_start), 56)
+	start_btn = _btn("O'YINNI BOSHLASH", Color(0.15, 0.6, 0.25), _show_maps.bind(_on_start, false), 56)
 	lobby_box.add_child(start_btn)
 	lobby_box.add_child(_btn("BEKOR QILISH", Color(0.5, 0.2, 0.2), func(): back_to_menu(""), 44))
 
@@ -431,8 +444,26 @@ func _entry(t: int, n: int, ch: int, pid: int) -> Dictionary:
 
 func _start_offline() -> void:
 	multiplayer.multiplayer_peer = null
+	if Arena.map_id == 3:
+		launch(make_br_setup(), "br")
+		return
 	var pc := {1: char_id}
 	launch(make_setup(pc, "5v5"), "5v5")
+
+
+# Battle royale: 10 ta jamoa x 5 kishi. Siz (aid 0) + 4 ta bot do'stingiz, qolgan 9 jamoa dushman.
+# Hamma samolyotdan parashut bilan tushadi (samolyot Game ichida uchadi).
+func make_br_setup() -> Array:
+	var out := []
+	for i in 50:
+		var sq := floori(i / 5.0)
+		out.append({
+			"aid": i, "team": 0 if sq == 0 else 1, "squad": sq,
+			"char": char_id if i == 0 else randi() % 2,
+			"peer": 1 if i == 0 else 0,
+			"pos": Vector3.ZERO, "yaw": 0.0,
+		})
+	return out
 
 
 func _host(m: String) -> void:
@@ -467,6 +498,8 @@ func _on_start() -> void:
 		return
 	if not hosting:
 		return
+	if Arena.map_id == 3:
+		Arena.map_id = 0
 	var pc := {1: char_id}
 	for k in peers.keys():
 		pc[k] = peers[k]
@@ -519,7 +552,7 @@ func net_hello(ch: int) -> void:
 	peers[multiplayer.get_remote_sender_id()] = ch
 	_update_lobby()
 	if mode == "1v1":
-		get_tree().create_timer(0.8).timeout.connect(_show_maps.bind(_on_start))
+		get_tree().create_timer(0.8).timeout.connect(_show_maps.bind(_on_start, false))
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -574,7 +607,7 @@ func _close_maps() -> void:
 		map_picker = null
 
 
-func _show_maps(start: Callable) -> void:
+func _show_maps(start: Callable, allow_br := true) -> void:
 	_close_maps()
 	var dim := ColorRect.new()
 	dim.color = Color(0.05, 0.06, 0.09, 0.97)
@@ -591,10 +624,12 @@ func _show_maps(start: Callable) -> void:
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	vb.add_child(title)
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 24)
+	row.add_theme_constant_override("separation", 16)
 	vb.add_child(row)
 	var chosen := Arena.map_id
 	for i in Arena.MAP_NAMES.size():
+		if i == 3 and not allow_br:
+			continue
 		var card := VBoxContainer.new()
 		row.add_child(card)
 		var view := _map_preview(i)
@@ -614,7 +649,7 @@ func _show_maps(start: Callable) -> void:
 # xaritaning haqiqiy 3D ko'rinishi: bir marta chiziladi, keyin muzlatiladi
 func _map_preview(id: int) -> TextureRect:
 	var view := TextureRect.new()
-	view.custom_minimum_size = Vector2(360, 240)
+	view.custom_minimum_size = Vector2(300, 200)
 	view.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	view.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	var sv := SubViewport.new()
@@ -634,7 +669,10 @@ func _map_preview(id: int) -> TextureRect:
 	var cam := Camera3D.new()
 	cam.fov = 40.0
 	sv.add_child(cam)
-	cam.look_at_from_position(Vector3(0, 75, 62), Vector3(0, 0, 3))
+	if id == 3:
+		cam.look_at_from_position(Vector3(0, 138, 112), Vector3(0, 0, 6))
+	else:
+		cam.look_at_from_position(Vector3(0, 75, 62), Vector3(0, 0, 3))
 	cam.current = true
 	view.texture = sv.get_texture()
 	get_tree().create_timer(0.6).timeout.connect(func() -> void:
