@@ -62,7 +62,7 @@ var moving := false
 var zoomed := false
 var zoom_k := 0.0  # nishonga olish holati (0..1)
 const ZOOM_FOV := [55.0, 52.0, 50.0, 75.0, 20.0]
-const SIGHT_K := 0.55  # AK/M4 kollimator o'lchami (kichikroq = kichik)
+const SIGHT_K := 0.45  # AK/M4 kollimator o'lchami (kichikroq = kichik)
 # kollimator oynasining aniq markazi (qurol koordinatasida): y - 0.056 + 0.0595*k
 const SIGHT_Y := [0.1, 0.165 - 0.056 + 0.0595 * SIGHT_K, 0.155 - 0.056 + 0.0595 * SIGHT_K, 0.0, 0.137]
 var flash_t := 0.0
@@ -132,7 +132,7 @@ var ai_vis := false
 var ai_wp := Vector3.ZERO
 var ai_think_t := 0.0
 var ai_react := 0.0
-var ai_strafe := 1.0
+var ai_strafe := 0.0
 var ai_strafe_t := 0.0
 var ai_stuck_t := 0.0
 var ai_last_pos := Vector3.ZERO
@@ -232,8 +232,8 @@ static func _ball(parent: Node, r: float, pos: Vector3, c, sy := 1.0) -> MeshIns
 	var sm := SphereMesh.new()
 	sm.radius = r
 	sm.height = r * 2.0
-	sm.radial_segments = 14
-	sm.rings = 8
+	sm.radial_segments = 14 if Arena.quality >= 2 else 8
+	sm.rings = 8 if Arena.quality >= 2 else 4
 	mi.mesh = sm
 	mi.material_override = _pm(c)
 	mi.position = pos
@@ -262,8 +262,8 @@ static func _limb(parent: Node, a: Vector3, b: Vector3, r: float, c) -> MeshInst
 	var cm := CapsuleMesh.new()
 	cm.radius = r
 	cm.height = a.distance_to(b) + 2.0 * r
-	cm.radial_segments = 10
-	cm.rings = 3
+	cm.radial_segments = 10 if Arena.quality >= 2 else 7
+	cm.rings = 3 if Arena.quality >= 2 else 1
 	mi.mesh = cm
 	mi.material_override = _pm(c)
 	var y := (b - a).normalized()
@@ -284,6 +284,8 @@ const WPN_SRC := ["Glock_17", "AK-47", "Derya_MK12", "Kabar_1250", "Weatherby_Or
 const WPN_LEN := [0.30, 0.95, 1.0, 0.42, 1.15]
 const WPN_REAR := [0.38, 0.28, 0.25, 0.3, 0.25]
 const WPN_FY := [0.03, 0.035, 0.04, 0.0, 0.04]
+# modelning markaz chizig'i pritselga to'g'ri kelishi uchun yon tomonga siljitish (AK: dastasi bbox ni buzgan edi)
+const WPN_FX := [0.0, 0.0127, 0.0, 0.0, 0.0]
 static var _wscene: PackedScene
 static var _wcache := {}
 
@@ -336,7 +338,7 @@ static func _weapon_model(w: int) -> Variant:
 	pivot.basis = fix.scaled(Vector3.ONE * k)
 	var ln: float = WPN_LEN[w]
 	var sh: float = -(0.5 - float(WPN_REAR[w])) * ln
-	pivot.position = Vector3(0, 0, sh)
+	pivot.position = Vector3(float(WPN_FX[w]), 0, sh)
 	var tipz := -ln * 0.5 + sh
 	var fyv: float = WPN_FY[w]
 	if w == 3:
@@ -525,9 +527,9 @@ static func _add_sight(g: Node3D, w: int) -> void:
 		return
 	_box(g, Vector3(0.05, 0.022, 0.1), Vector3(0, y - 0.045, z), body)
 	for sx in [-0.046, 0.046]:
-		_box(g, Vector3(0.011, 0.075, 0.035), Vector3(sx, y, z), body)
-	_box(g, Vector3(0.103, 0.011, 0.035), Vector3(0, y + 0.042, z), body)
-	_box(g, Vector3(0.103, 0.011, 0.035), Vector3(0, y - 0.035, z), body)
+		_box(g, Vector3(0.006, 0.075, 0.025), Vector3(sx, y, z), body)
+	_box(g, Vector3(0.098, 0.006, 0.025), Vector3(0, y + 0.042, z), body)
+	_box(g, Vector3(0.098, 0.006, 0.025), Vector3(0, y - 0.035, z), body)
 
 
 static func build_model(cid: int, tm: int) -> Node3D:
@@ -730,6 +732,10 @@ func init_actor(pos: Vector3, yw: float) -> void:
 		cam.far = 450.0
 		add_child(cam)
 		cam.current = true
+		tcam = Camera3D.new()
+		tcam.near = 0.05
+		tcam.far = 450.0
+		cam.add_child(tcam)
 		view_gun = Node3D.new()
 		view_gun.position = Vector3(0.19, -0.19, -0.3)
 		view_gun.scale = Vector3.ONE * 0.68
@@ -747,6 +753,7 @@ func _set_model_weapon() -> void:
 	holder.add_child(g)
 	_add_arms(model.get_meta("gp"), holder, wpn, team)
 	third_flash = g.get_meta("flash")
+	_bake(model)
 
 
 func _set_view_weapon() -> void:
@@ -763,6 +770,7 @@ func _set_view_weapon() -> void:
 	still_t = 0.0
 	knife_idle = -2.0
 	view_flash = g.get_meta("flash")
+	_bake(view_holder)
 
 
 var view_nade: Node3D
@@ -918,7 +926,7 @@ func _local(delta: float) -> void:
 			toggle_crouch()
 		else:
 			velocity.y = float(cd.jump)
-	if is_on_floor() and absf(global_position.x) < 1.1 and absf(absf(global_position.z) - 7.5) < 1.1:
+	if Arena.map_id == 0 and is_on_floor() and absf(global_position.x) < 1.1 and absf(absf(global_position.z) - 7.5) < 1.1:
 		velocity.y = sqrt(2.0 * GRAV * 5.8)
 	_move_step(delta)
 	var w: Dictionary = W[wpn]
@@ -1020,7 +1028,7 @@ func try_fire() -> void:
 			sp *= 0.5
 	if crouched:
 		sp *= 0.7
-	var b := cam.global_transform.basis
+	var b := Basis.looking_at(aim_dir())
 	var d := (-b.z + b.x * randf_range(-sp, sp) + b.y * randf_range(-sp, sp)).normalized()
 	game.shoot_ray(self, cam.global_position, d, w, 1.0)
 	_eject_shell()
@@ -1047,7 +1055,7 @@ func _eject_shell() -> void:
 func _knife_strike() -> void:
 	if not alive or wpn != 3 or cam == null:
 		return
-	game.shoot_ray(self, cam.global_position, -cam.global_transform.basis.z, W[3], 1.0)
+	game.shoot_ray(self, cam.global_position, aim_dir(), W[3], 1.0)
 
 
 func can_stand() -> bool:
@@ -1175,7 +1183,7 @@ func _animate(delta: float) -> void:
 		if step_t <= 0.0:
 			step_t = 0.4 if not is_local else 0.45
 			if game.local != null and (is_local or global_position.distance_to(game.local.global_position) < 28.0):
-				game.play_sound("step", global_position, -14.0)
+				game.play_sound("step%d" % (randi() % 4), global_position, -19.0)
 	if tag != null:
 		tag.visible = alive and game.local != null and team == game.local.team
 	if flash_t > 0.0:
@@ -1186,7 +1194,7 @@ func _animate(delta: float) -> void:
 				fl.rotation.z = randf() * TAU
 				fl.scale = Vector3.ONE * randf_range(0.75, 1.3)
 	if third_flash:
-		third_flash.visible = flash_t > 0.0 and not is_local
+		third_flash.visible = flash_t > 0.0 and (not is_local or tp_on)
 	if is_local and view_gun:
 		if view_flash:
 			view_flash.visible = flash_t > 0.0
@@ -1245,7 +1253,7 @@ func _animate(delta: float) -> void:
 		if wpn == 0:
 			# pistolet va qo'llar ekranda to'liq ko'rinsin
 			view_gun.position += Vector3(-0.05, 0.065, -0.1)
-		zoom_k = move_toward(zoom_k, 1.0 if (zoomed and alive) else 0.0, delta * 7.0)
+		zoom_k = move_toward(zoom_k, 1.0 if (zoomed and alive) else 0.0, delta * 11.0)
 		var ek := smoothstep(0.0, 1.0, zoom_k)
 		if alive:
 			cam.fov = lerpf(GameSettings.fov, ZOOM_FOV[wpn], ek)
@@ -1254,6 +1262,7 @@ func _animate(delta: float) -> void:
 			var aim := Vector3(0.0, -float(SIGHT_Y[wpn]) * 0.68, -0.32 + kick_s * 0.035)
 			view_gun.position = view_gun.position.lerp(aim, ek)
 			view_gun.rotation = view_gun.rotation.lerp(Vector3(kick_s * 0.015, 0.0, 0.0), ek)
+		_update_tp(delta)
 		wall_k = lerpf(wall_k, _wall_block() if alive else 0.0, minf(1.0, delta * 14.0))
 		view_gun.position += Vector3(-0.05, -0.03, 0.16) * wall_k
 		view_gun.rotation += Vector3(0.35, 1.25, 0.25) * wall_k
@@ -1679,15 +1688,16 @@ static func _adiff(a: float, b: float) -> float:
 
 
 # bot qiyinligi: [oson, o'rta, qiyin]
-const AI_REACT_MIN := [0.6, 0.35, 0.18]
-const AI_REACT_MAX := [1.1, 0.7, 0.4]
-const AI_ERR_BASE := [0.03, 0.015, 0.01]
-const AI_ERR_DIST := [0.0024, 0.0012, 0.0008]
-const AI_FIRE_AUTO := [3.2, 2.2, 1.6]
-const AI_FIRE_OTHER := [2.4, 1.6, 1.3]
-const AI_DMG := [0.35, 0.6, 0.8]
-const AI_HP := [0.55, 0.8, 1.0]
-const AI_TURN := [4.0, 6.0, 8.5]
+const AI_REACT_MIN := [0.6, 0.55, 0.42]
+const AI_REACT_MAX := [1.1, 1.0, 0.8]
+const AI_ERR_BASE := [0.03, 0.026, 0.019]
+const AI_ERR_DIST := [0.0024, 0.002, 0.0015]
+const AI_FIRE_AUTO := [3.2, 2.8, 2.3]
+const AI_FIRE_OTHER := [2.4, 2.1, 1.8]
+const AI_DMG := [0.35, 0.43, 0.54]
+const AI_HP := [0.55, 0.66, 0.8]
+const AI_STRAFE := [0.0, 0.25, 0.4]  # yonga siljish ehtimoli
+const AI_TURN := [4.0, 4.6, 5.5]
 
 
 func _ai(delta: float) -> void:
@@ -1706,9 +1716,14 @@ func _ai(delta: float) -> void:
 		_ai_pick_target()
 	ai_strafe_t -= delta
 	if ai_strafe_t <= 0.0:
-		ai_strafe_t = randf_range(0.8, 2.0)
-		if randf() < 0.6:
-			ai_strafe = -ai_strafe
+		# botlar asosan joyida turib otadi, ba'zan sekin yonga siljiydi
+		var moving_side := ai_strafe == 0.0 and randf() < float(AI_STRAFE[GameSettings.bot_level])
+		if moving_side:
+			ai_strafe = 1.0 if randf() < 0.5 else -1.0
+			ai_strafe_t = randf_range(0.4, 0.8)
+		else:
+			ai_strafe = 0.0
+			ai_strafe_t = randf_range(1.8, 3.5)
 	var move_dir := Vector3.ZERO
 	var cd: Dictionary = CHARS[char_id]
 	var spd: float = float(cd.speed) * 0.85
@@ -1733,7 +1748,7 @@ func _ai(delta: float) -> void:
 			move_dir = fwd
 		elif dist < pref - 4.0:
 			move_dir = -fwd * 0.7
-		move_dir += right * ai_strafe * 0.8
+		move_dir += right * ai_strafe
 		pitch = lerpf(pitch, atan2(to.y, maxf(dist, 0.1)), minf(1.0, delta * 8.0))
 		ai_react -= delta
 		var err := absf(_adiff(yaw, want_yaw))
@@ -1770,6 +1785,8 @@ func _ai(delta: float) -> void:
 				ai_turn = randf_range(1.0, 2.2) * (1.0 if randf() < 0.5 else -1.0)
 				ai_turn_t = 0.8
 			ai_last_pos = global_position
+	if ai_vis and ai_strafe != 0.0:
+		spd *= 0.55
 	velocity.x = move_dir.x * spd
 	velocity.z = move_dir.z * spd
 	_move_step(delta)
@@ -1916,3 +1933,134 @@ static func _color_mesh(parts: Array) -> ArrayMesh:
 	var am := ArrayMesh.new()
 	am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, out)
 	return am
+
+
+# ---------------------------------------------------------------- optimizatsiya
+static var _vc_mat: StandardMaterial3D
+
+
+# Bitta bo'g'imdagi mayda bo'laklarni bitta meshga birlashtiradi (draw call juda kamayadi).
+# Bo'g'imlar (oyoq, bosh, qo'l) alohida qoladi, shuning uchun animatsiya o'zgarmaydi.
+static func _bake(n: Node) -> void:
+	var groups := {}
+	var old: Array = []
+	for c in n.get_children():
+		if c.is_queued_for_deletion():
+			continue
+		var mi := c as MeshInstance3D
+		if mi == null or not mi.visible or mi.get_child_count() > 0 or not (mi.mesh is PrimitiveMesh):
+			_bake(c)
+			continue
+		var m := mi.material_override as StandardMaterial3D
+		if m == null or m.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
+			continue
+		var plain := m.albedo_texture == null and m.shading_mode != BaseMaterial3D.SHADING_MODE_UNSHADED and not m.emission_enabled
+		var mat: Material = _vertex_mat() if plain else m
+		if not groups.has(mat):
+			groups[mat] = [PackedVector3Array(), PackedVector3Array(), PackedColorArray(), PackedInt32Array()]
+		var g: Array = groups[mat]
+		var src: Array = (mi.mesh as PrimitiveMesh).get_mesh_arrays()
+		var v: PackedVector3Array = src[Mesh.ARRAY_VERTEX]
+		var nr: PackedVector3Array = src[Mesh.ARRAY_NORMAL]
+		var ind: PackedInt32Array = src[Mesh.ARRAY_INDEX]
+		var verts: PackedVector3Array = g[0]
+		var norms: PackedVector3Array = g[1]
+		var cols: PackedColorArray = g[2]
+		var idx: PackedInt32Array = g[3]
+		var base := verts.size()
+		var xf := mi.transform
+		var nb := xf.basis.inverse().transposed()
+		for k in v.size():
+			verts.append(xf * v[k])
+			norms.append((nb * nr[k]).normalized())
+			cols.append(m.albedo_color)
+		for t in ind:
+			idx.append(base + t)
+		# Packed massivlar nusxalanishi mumkin, qaytarib yozamiz
+		g[0] = verts
+		g[1] = norms
+		g[2] = cols
+		g[3] = idx
+		old.append(mi)
+	for mi in old:
+		n.remove_child(mi)
+		mi.free()
+	for mat in groups:
+		var g: Array = groups[mat]
+		var arr: Array = []
+		arr.resize(Mesh.ARRAY_MAX)
+		arr[Mesh.ARRAY_VERTEX] = g[0]
+		arr[Mesh.ARRAY_NORMAL] = g[1]
+		arr[Mesh.ARRAY_COLOR] = g[2]
+		arr[Mesh.ARRAY_INDEX] = g[3]
+		var am := ArrayMesh.new()
+		am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+		var out := MeshInstance3D.new()
+		out.mesh = am
+		out.material_override = mat
+		n.add_child(out)
+
+
+static func _vertex_mat() -> StandardMaterial3D:
+	if _vc_mat == null:
+		_vc_mat = StandardMaterial3D.new()
+		_vc_mat.vertex_color_use_as_albedo = true
+		_vc_mat.vertex_color_is_srgb = true
+		_vc_mat.roughness = 0.8
+		_vc_mat.diffuse_mode = BaseMaterial3D.DIFFUSE_LAMBERT
+		_vc_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+	return _vc_mat
+
+
+# ---------------------------------------------------------------- uchinchi shaxs (yelka ortidan)
+const TP_OFFSET := Vector3(0.6, 0.18, 2.3)
+var tcam: Camera3D
+var tp_on := false
+var tp_k := 1.0  # kamera masofasi ulushi: devor oldida kamayadi
+
+
+func view_cam() -> Camera3D:
+	return tcam if tp_on else cam
+
+
+func _update_tp(delta: float) -> void:
+	# nishonga olganda birinchi shaxsga o'tadi (CoD kabi)
+	var want := GameSettings.third_person and alive and not zoomed and zoom_k < 0.01
+	if want != tp_on:
+		tp_on = want
+		tp_k = 1.0
+		view_cam().current = true
+	model.visible = tp_on
+	if not tp_on:
+		return
+	view_gun.visible = false
+	# shar bilan tekshiramiz: kamera devorga kirmaydi
+	var q := PhysicsShapeQueryParameters3D.new()
+	var ball := SphereShape3D.new()
+	ball.radius = 0.22
+	q.shape = ball
+	q.transform = Transform3D(Basis(), cam.global_position)
+	q.motion = cam.global_transform.basis * TP_OFFSET
+	q.collision_mask = 1
+	q.exclude = [get_rid()]
+	var safe: float = get_world_3d().direct_space_state.cast_motion(q)[0]
+	# devorga yaqinlashganda darhol, uzoqlashganda silliq
+	tp_k = safe if safe < tp_k else lerpf(tp_k, safe, minf(1.0, delta * 6.0))
+	tcam.position = TP_OFFSET * tp_k
+	tcam.fov = GameSettings.fov
+	tcam.h_offset = cam.h_offset
+	tcam.v_offset = cam.v_offset
+
+
+# o'q ekran markazidagi nuqtaga uchadi (uchinchi shaxsda ham aniq)
+func aim_dir() -> Vector3:
+	var fwd := -cam.global_transform.basis.z
+	if not tp_on:
+		return fwd
+	var from := tcam.global_position
+	# kamera bilan bosh orasidagi narsalarni hisobga olmaslik uchun oldinroqdan boshlanadi
+	from += fwd * maxf(0.0, (cam.global_position - from).dot(fwd) + 0.5)
+	var to := from + fwd * 150.0
+	var r := get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(from, to, 3, [get_rid()]))
+	var hit: Vector3 = to if r.is_empty() else r.position
+	return (hit - cam.global_position).normalized()

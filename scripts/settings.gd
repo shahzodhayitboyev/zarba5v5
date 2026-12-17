@@ -333,6 +333,9 @@ static func play_stream(host: Node, st: AudioStream, vol := 0.0) -> void:
 
 
 static func play_kill_sound(host: Node) -> void:
+	# standart g'alati signal olib tashlandi: faqat foydalanuvchi qo'shgan ovozlar chaladi
+	if kill_streams.is_empty():
+		return
 	play_stream(host, pick_kill_stream(), -4.0 if kill_streams.is_empty() else 0.0)
 
 
@@ -607,6 +610,9 @@ static func apply_volume() -> void:
 	AudioServer.set_bus_volume_db(0, linear_to_db(maxf(volume, 0.0001)))
 
 
+static var third_person := false
+
+
 static func buttons(s: Vector2) -> Dictionary:
 	var d := {
 		"fire": [Vector2(s.x - 120, s.y - 130), 80.0],
@@ -617,6 +623,7 @@ static func buttons(s: Vector2) -> Dictionary:
 		"swap": [Vector2(s.x - 100, s.y - 300), 44.0],
 		"scope": [Vector2(s.x - 360, s.y - 185), 40.0],
 		"crouch": [Vector2(s.x - 395, s.y - 65), 50.0],
+		"view": [Vector2(s.x - 185, 45), 28.0],
 		"settings": [Vector2(s.x - 115, 45), 28.0],
 		"menu": [Vector2(s.x - 45, 45), 28.0],
 		"ammo": [Vector2(s.x * 0.5, s.y - 75), Icons.PANEL_R["ammo"]],

@@ -58,7 +58,7 @@ var _dyn_cur := 1.0
 var _dyn_t := 0.0
 var _dyn_frames := 0
 var _dyn_good := 0
-var _dyn_warm := 6.0
+var _dyn_warm := 3.0
 
 
 # Telefon sekinlashsa 3D ruxsatni avtomatik pasaytiradi, yengillashsa qaytaradi
@@ -70,13 +70,13 @@ func _auto_res(delta: float) -> void:
 		return
 	_dyn_t += delta
 	_dyn_frames += 1
-	if _dyn_t < 2.0:
+	if _dyn_t < 1.5:
 		return
 	var fps := float(_dyn_frames) / _dyn_t
 	_dyn_t = 0.0
 	_dyn_frames = 0
 	var target := _dyn_cur
-	if fps < 42.0:
+	if fps < 49.0:
 		_dyn_good = 0
 		target = maxf(0.5, _dyn_cur - 0.1)
 	elif fps > 57.0:
@@ -116,6 +116,7 @@ func _save_stats() -> void:
 
 
 func _exit_tree() -> void:
+	Engine.time_scale = 1.0
 	_save_stats()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
@@ -269,7 +270,7 @@ var marks := {}  # aid -> {pos, target, until}
 
 func place_mark(a: Actor) -> void:
 	var from := a.cam.global_position
-	var to := from - a.cam.global_transform.basis.z * 120.0
+	var to := from + a.aim_dir() * 120.0
 	var r := get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(from, to, 3, [a.get_rid()]))
 	if r.is_empty():
 		return
@@ -469,7 +470,10 @@ func fx_fire(aid: int, from: Vector3, to: Vector3, w: int, hit: bool) -> void:
 		_spark(to)
 		_puff(to, Color(0.72, 0.64, 0.5), 6, 2.5)
 	var names := ["pistol", "ak", "mk", "knife", "sniper"]
-	play_sound(names[w], from, 0.0 if w != 4 else 4.0)
+	var shooter: Actor = actors.get(aid)
+	# boshqalarning o'q ovozi biroz pastroq, o'zingiznikidan farq qilsin
+	var other_db := 0.0 if (shooter != null and shooter.is_local) else -6.0
+	play_sound(names[w], from, (0.0 if w != 4 else 4.0) + other_db)
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -488,7 +492,9 @@ func hp_update(vid: int, nhp: int, kid: int, head: bool) -> void:
 	if local != null and kid == local.aid and lost > 0 and vid != kid:
 		hud.hit_t = 0.2
 		hud.hit_head = head
-		if nhp > 0:
+		if head:
+			play_sound("headshot", local.global_position, 0.0)
+		elif nhp > 0:
 			play_sound("hit", local.global_position, -2.0)
 
 
@@ -714,6 +720,8 @@ func play_sound(n: String, pos: Vector3, vol: float) -> void:
 	p.volume_db = vol
 	p.unit_size = 10.0
 	p.max_distance = 90.0
+	if n.begins_with("step"):
+		p.pitch_scale = randf_range(0.9, 1.12)
 	if n in GUN_SOUNDS:
 		# har bir o'q biroz boshqacha eshitilsin, uzoqqa ham yetsin
 		p.pitch_scale = randf_range(0.95, 1.05)
@@ -723,6 +731,36 @@ func play_sound(n: String, pos: Vector3, vol: float) -> void:
 	p.global_position = pos
 	p.finished.connect(p.queue_free)
 	p.play()
+
+
+# Tabiiy qadam ovozi: yumshoq tovon "dub"i + yengil shag'al shitirlashi + oyoq uchi
+func _synth_step(variant: int) -> AudioStreamWAV:
+	var rate := 22050
+	var dur := 0.17
+	var n := int(dur * rate)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 400 + variant * 37
+	var d := PackedByteArray()
+	d.resize(n * 2)
+	var lp := 0.0
+	var a := 0.28 + 0.07 * float(variant)
+	var base := 62.0 + 9.0 * float(variant)
+	var toe := 0.065 + 0.008 * float(variant)
+	for i in n:
+		var t := float(i) / rate
+		lp += a * ((rng.randf() * 2.0 - 1.0) - lp)
+		var heel := exp(-55.0 * t)
+		var tap := exp(-80.0 * (t - toe)) if t > toe else 0.0
+		var thump := sin(TAU * base * t * (1.0 - t * 2.0)) * 0.75 * exp(-38.0 * t)
+		var sv := lp * (heel * 1.1 + tap * 0.55) + thump
+		var fade := minf(1.0, float(n - i) / 200.0)
+		d.encode_s16(i * 2, int(clampf(sv * 0.72 * fade, -1.0, 1.0) * 26000.0))
+	var w := AudioStreamWAV.new()
+	w.format = AudioStreamWAV.FORMAT_16_BITS
+	w.mix_rate = rate
+	w.stereo = false
+	w.data = d
+	return w
 
 
 func _synth(dur: float, freq: float, noise: float, decay: float) -> AudioStreamWAV:
@@ -751,10 +789,11 @@ func _build_sounds() -> void:
 		sounds[gn] = load("res://sounds/%s.wav" % gn)
 	sounds["reload"] = _synth(0.08, 900.0, 0.3, 40.0)
 	sounds["kill"] = _synth(0.22, 1700.0, 0.05, 14.0)
-	sounds["headshot"] = _synth(0.3, 2600.0, 0.04, 9.0)
+	sounds["headshot"] = load("res://sounds/headshot.mp3")
 	sounds["streak"] = _synth(0.35, 2200.0, 0.03, 7.0)
 	sounds["ally_kill"] = _synth(0.12, 1100.0, 0.05, 22.0)
 	sounds["hit"] = _synth(0.07, 1400.0, 0.1, 45.0)
 	sounds["hurt"] = _synth(0.15, 180.0, 0.4, 20.0)
-	sounds["step"] = _synth(0.07, 110.0, 0.7, 55.0)
+	for si in 4:
+		sounds["step%d" % si] = _synth_step(si)
 	sounds["death"] = _synth(0.4, 150.0, 0.35, 8.0)

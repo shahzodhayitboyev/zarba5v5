@@ -7,7 +7,7 @@ static var _tex := {}
 static var _mats := {}
 
 
-const TEX_VER := 2
+const TEX_VER := 3
 const KINDS := ["concrete", "brick", "crate", "metal", "sand"]
 
 static var _src := {}
@@ -16,9 +16,9 @@ static var _pre := {}
 static var _pre_mutex := Mutex.new()
 
 
-# 0 = past: 128px, qolganlari: 256px
+# past/o'rta: 256px, yuqori: 512px
 static func _tex_size() -> int:
-	return 128 if quality == 0 else 256
+	return 512 if quality >= 2 else 256
 
 
 static func _tkey(kind: String, sz: int) -> String:
@@ -60,6 +60,7 @@ static func _make_image(kind: String, sz: int) -> Image:
 	var bfreq := (0.02 if kind == "sand" else 0.035) * fk
 	var big := _noise_bytes(17 + sd, bfreq, 4, sz)
 	var fine := _noise_bytes(91 + sd, 0.2 * fk, 2, sz)
+	var crack := _noise_bytes(53 + sd, 0.028 * fk, 3, sz)
 	var out := PackedByteArray()
 	out.resize(sz * sz * 3)
 	var i := 0
@@ -93,6 +94,9 @@ static func _make_image(kind: String, sz: int) -> Image:
 				cg = 1.0 - 0.02 * m
 				cb = 1.0 - 0.07 * m
 				v += 0.08
+				# ingichka yoriqlar (faqat ayrim joylarda)
+				if b > 0.05 and absi(int(crack[y * sz + x]) - 128) < 3:
+					v *= 0.66
 			elif ki == 1:
 				# g'isht: har bir g'isht o'z tusida, cheti yoritilgan/soyali
 				var rh := sz / 8
@@ -118,6 +122,13 @@ static func _make_image(kind: String, sz: int) -> Image:
 						v *= 0.88
 					if f > 0.6:
 						v *= 0.82
+					# yedirilgan qirralar va och/to'q g'ishtlar
+					if (yy < mt * 3 or xx < mt * 3) and f > 0.25:
+						v *= 0.86
+					if bid > 0.82:
+						v *= 1.08
+					elif bid < 0.15:
+						v *= 0.82
 					cg = 0.97 + 0.03 * bid
 					cb = 0.92 + 0.06 * bid
 			elif ki == 2:
@@ -127,6 +138,10 @@ static func _make_image(kind: String, sz: int) -> Image:
 				var py2 := y % ph
 				var ring := sin((float(py2) * 1.3 + b * float(ph) * 0.25 + float(pidx) * 13.0) * 0.9 / k)
 				v = 0.82 + 0.07 * ring + 0.06 * b + 0.02 * f + (g - 0.5) * 0.03
+				# mayda tolalar va yog'och ko'zlari
+				v += 0.045 * sin(float(y) * 2.1 / k + b * 14.0) * (0.5 + 0.5 * f)
+				if int(crack[y * sz + x]) > 200:
+					v *= 0.82
 				var gw := maxi(1, int(1.5 * k))
 				if py2 < gw:
 					v *= 0.45
@@ -163,14 +178,32 @@ static func _make_image(kind: String, sz: int) -> Image:
 				cb = 1.0 - 0.5 * rm
 				v *= 1.0 - 0.2 * rm
 				v += 0.04
+				if absi(int(crack[y * sz + x]) - 150) < 2:
+					v *= 1.22
+				var drip := float(fine[x]) / 255.0
+				if drip > 0.62:
+					var d := (drip - 0.62) * (1.0 - float(sy) / float(sp))
+					cg *= 1.0 - d * 0.7
+					cb *= 1.0 - d * 1.2
 			else:
 				# qum: donalar, mayda to'lqinlar, qora nuqtalar
 				v = 0.84 + 0.09 * b + 0.05 * f + (g - 0.5) * 0.07
 				v += 0.03 * sin((float(x) * 0.45 + float(y) * 0.18 + b * 20.0) / k)
 				if g > 0.992:
 					v *= 0.7
+				# mayda toshlar: yorug' tomoni va soyasi bilan
+				var cell := maxi(4, int(8.0 * k))
+				var h := _hash(x / cell, y / cell, 31)
+				if h > 0.86:
+					var dx := float(x % cell) - cell * 0.5
+					var dy := float(y % cell) - cell * 0.5
+					var rad := cell * (0.18 + (h - 0.86) * 1.5)
+					if dx * dx + dy * dy < rad * rad:
+						v *= 1.12 if dx + dy < 0.0 else 0.78
 				cg = 0.97 - 0.03 * clampf(b + 0.5, 0.0, 1.0)
 				cb = 0.9 - 0.06 * clampf(b, 0.0, 1.0)
+			# umumiy kontrast: detallar uzoqdan ham ko'rinadi
+			v = 0.8 + (v - 0.8) * 1.15
 			out[i] = int(clampf(v * cr, 0.0, 1.0) * 255.0)
 			out[i + 1] = int(clampf(v * cg, 0.0, 1.0) * 255.0)
 			out[i + 2] = int(clampf(v * cb, 0.0, 1.0) * 255.0)
@@ -598,9 +631,15 @@ static func _clouds(root: Node3D) -> void:
 
 # xaritadagi to'siqlar: [Rect2(x, z), rang]
 static var map_items: Array = []
+static var map_id := 0
+const MAP_NAMES := ["CHORRAHA", "PORT OMBORI", "QUM QISHLOQ"]
 
 
 static func zone_name(p: Vector3) -> String:
+	if map_id == 2 and absf(p.z) <= 23.0 and absf(p.x) <= 24.0:
+		return "QISHLOQ"
+	if map_id == 1 and absf(p.z) <= 23.0 and absf(p.x) <= 24.0:
+		return "KONTEYNERLAR"
 	if p.z > 23.0 and absf(p.x) < 17.0:
 		return "BIZNING BAZA" if Actor.my_team == 0 else "DUSHMAN BAZASI"
 	if p.z < -23.0 and absf(p.x) < 17.0:
@@ -650,6 +689,8 @@ static func build(root: Node3D) -> Array:
 	psm.sun_angle_max = 32.0
 	psm.sun_curve = 0.12
 	sky.sky_material = psm
+	if quality == 0:
+		sky.radiance_size = Sky.RADIANCE_SIZE_32
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_energy = 0.9
@@ -701,6 +742,10 @@ static func build(root: Node3D) -> Array:
 	_b(root, Vector3(-38, 3, 0), Vector3(2, 6, 80), dconc)
 	_b(root, Vector3(0, 3, 38), Vector3(80, 6, 2), dconc)
 	_b(root, Vector3(0, 3, -38), Vector3(80, 6, 2), dconc)
+	if map_id == 1:
+		return _build_port(root)
+	if map_id == 2:
+		return _build_village(root)
 	# devor yuqorisidagi chiziq
 	_deco(root, Vector3(0, 6.1, 38), Vector3(80.4, 0.3, 2.4), concrete)
 	_deco(root, Vector3(0, 6.1, -38), Vector3(80.4, 0.3, 2.4), concrete)
@@ -931,4 +976,119 @@ static func _merge_static(root: Node3D) -> void:
 		var out := MeshInstance3D.new()
 		out.mesh = tools[mat].commit()
 		out.material_override = mat
+		if quality == 0:
+			_flat_uv(out, mat)
 		root.add_child(out)
+
+
+# Past sifat: triplanar (pikselga 3 ta tekstura o'qish) o'rniga tayyor UV (1 ta)
+static func _flat_uv(mi: MeshInstance3D, mat: StandardMaterial3D) -> void:
+	var arr: Array = mi.mesh.surface_get_arrays(0)
+	var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+	var n: PackedVector3Array = arr[Mesh.ARRAY_NORMAL]
+	var uv := PackedVector2Array()
+	uv.resize(v.size())
+	var s := mat.uv1_scale.x
+	for i in v.size():
+		var a := n[i].abs()
+		if a.y >= a.x and a.y >= a.z:
+			uv[i] = Vector2(v[i].x, v[i].z) * s
+		elif a.x >= a.z:
+			uv[i] = Vector2(v[i].z, -v[i].y) * s
+		else:
+			uv[i] = Vector2(v[i].x, -v[i].y) * s
+	arr[Mesh.ARRAY_TEX_UV] = uv
+	arr[Mesh.ARRAY_TANGENT] = null
+	var am := ArrayMesh.new()
+	am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	mi.mesh = am
+	var m2 := mat.duplicate() as StandardMaterial3D
+	m2.uv1_triplanar = false
+	m2.uv1_scale = Vector3.ONE
+	mi.material_override = m2
+
+
+# 2-xarita: konteynerlar porti (nuqtaviy simmetrik, ikki jamoaga teng)
+static func _build_port(root: Node3D) -> Array:
+	var red := Color(0.75, 0.27, 0.2)
+	var blue := Color(0.22, 0.42, 0.68)
+	var green := Color(0.25, 0.55, 0.38)
+	var yellow := Color(0.88, 0.66, 0.18)
+	var wood := Color(0.72, 0.52, 0.3)
+	_b(root, Vector3(0, 1.3, 0), Vector3(2.6, 2.6, 9), yellow, Vector3.ZERO, "metal")
+	_s(root, Vector3(-12, 1.3, 8), Vector3(7, 2.6, 2.6), red, "metal")
+	_s(root, Vector3(-12, 3.9, 8), Vector3(4, 2.6, 2.6), blue, "metal")
+	_s(root, Vector3(12, 1.3, 6), Vector3(2.6, 2.6, 7), blue, "metal")
+	_s(root, Vector3(-24, 1.3, 16), Vector3(2.6, 2.6, 8), green, "metal")
+	_s(root, Vector3(22, 1.3, 18), Vector3(8, 2.6, 2.6), yellow, "metal")
+	_s(root, Vector3(-4, 1.3, 17), Vector3(6, 2.6, 2.6), blue, "metal")
+	_s(root, Vector3(27, 1.3, 0), Vector3(2.6, 2.6, 7), red, "metal")
+	for p in [Vector3(5, 0.6, 10), Vector3(-17, 0.6, 2), Vector3(17, 0.6, 12), Vector3(-6, 0.6, 4)]:
+		_s(root, p, Vector3(1.2, 1.2, 1.2), wood, "crate")
+	for t in [30.0, -30.0]:
+		var team := 0 if t > 0.0 else 1
+		_deco(root, Vector3(0, 0.03, t), Vector3(32, 0.02, 11), Actor.tcol(team).darkened(0.2), "concrete", 0.3)
+		_flag(root, Vector3(16.0 * signf(t), 0, t + signf(t)), Actor.tcol(team))
+	if quality >= 1:
+		_clouds(root)
+		_dust(root)
+	var half: Array = [
+		Vector3(0, 0.1, 8), Vector3(7, 0.1, 0), Vector3(18, 0.1, 0), Vector3(33, 0.1, 0),
+		Vector3(8, 0.1, 18), Vector3(12, 0.1, 14), Vector3(-14, 0.1, 22), Vector3(18, 0.1, 9),
+		Vector3(0, 0.1, 28), Vector3(30, 0.1, 16),
+	]
+	var wps: Array = []
+	for p in half:
+		wps.append(p)
+		wps.append(Vector3(-p.x, p.y, -p.z))
+	if quality <= 1:
+		_merge_static(root)
+	return wps
+
+
+# 3-xarita: qum qishloq (ichiga kiriladigan uylar, maydon, past devorlar)
+static func _build_village(root: Node3D) -> Array:
+	var wall := Color(0.86, 0.68, 0.48)
+	var brick := Color(0.8, 0.45, 0.33)
+	var stone := Color(0.7, 0.68, 0.64)
+	var wood := Color(0.72, 0.52, 0.3)
+	for h in [[Vector3(-16, 0, 10), wall], [Vector3(15, 0, 12), brick]]:
+		var p: Vector3 = h[0]
+		var c: Color = h[1]
+		var kind := "brick" if c == brick else "concrete"
+		# yon devorlar
+		for x in [-4.75, 4.75]:
+			_s(root, p + Vector3(x, 1.6, 0), Vector3(0.5, 3.2, 8), c, kind)
+		# old va orqa devor: o'rtasida 3 m eshik
+		for x in [-3.0, 3.0]:
+			for z in [-3.75, 3.75]:
+				_s(root, p + Vector3(x, 1.6, z), Vector3(3, 3.2, 0.5), c, kind)
+		_s(root, p + Vector3(3, 0.6, 0), Vector3(1.2, 1.2, 1.2), wood, "crate")
+	for x in [-4.0, 4.0]:
+		_s(root, Vector3(x, 1.5, 4), Vector3(1.4, 3, 1.4), stone)
+	_s(root, Vector3(0, 0.6, 8), Vector3(8, 1.2, 0.6), stone)
+	_s(root, Vector3(27, 0.6, 4), Vector3(6, 1.2, 0.6), stone)
+	_s(root, Vector3(24, 1.6, 15), Vector3(0.6, 3.2, 7), wall)
+	_s(root, Vector3(-4, 0.6, 18), Vector3(1.2, 1.2, 1.2), wood, "crate")
+	for t in [30.0, -30.0]:
+		var team := 0 if t > 0.0 else 1
+		_deco(root, Vector3(0, 0.03, t), Vector3(32, 0.02, 11), Actor.tcol(team).darkened(0.2), "concrete", 0.3)
+		_flag(root, Vector3(16.0 * signf(t), 0, t + signf(t)), Actor.tcol(team))
+	for p in [Vector3(33, 0, 20), Vector3(33, 0, -8), Vector3(29, 0, -24)]:
+		_pine(root, p, 6.5)
+		_pine(root, -p, 6.5)
+	if quality >= 1:
+		_clouds(root)
+		_dust(root)
+	var half: Array = [
+		Vector3(-16, 0.1, 10), Vector3(-16, 0.1, 17), Vector3(-16, 0.1, 3), Vector3(15, 0.1, 12),
+		Vector3(15, 0.1, 19), Vector3(15, 0.1, 5), Vector3(0, 0.1, 0), Vector3(0, 0.1, 13),
+		Vector3(7, 0.1, 0), Vector3(30, 0.1, 0), Vector3(0, 0.1, 28), Vector3(-29, 0.1, 14),
+	]
+	var wps: Array = []
+	for p in half:
+		wps.append(p)
+		wps.append(Vector3(-p.x, p.y, -p.z))
+	if quality <= 1:
+		_merge_static(root)
+	return wps

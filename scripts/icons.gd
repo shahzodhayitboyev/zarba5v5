@@ -5,6 +5,7 @@ extends RefCounted
 
 
 const BTN := {
+	"view": '<circle cx="50" cy="35" r="12" fill="#fff"/><path fill="#fff" d="M29 76c0-17 9-25 21-25s21 8 21 25z"/><g fill="none" stroke="#ffcc59" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 45C13 22 30 9 50 9s31 8 37 22M89 14l-2 18-17-3M90 57C87 79 70 92 50 92s-31-8-37-22M11 87l2-18 17 3"/></g>',
 	"fire": '<g fill="#ffcc59"><path d="M14 46h18v34H14zM41 40h18v40H41zM68 46h18v34H68z"/></g><path fill="#fff" d="M14 42c0-12 4-20 9-24 5 4 9 12 9 24zM41 36c0-12 4-22 9-28 5 6 9 16 9 28zM68 42c0-12 4-20 9-24 5 4 9 12 9 24zM12 84h22v7H12zM39 84h22v7H39zM66 84h22v7H66z"/>',
 	"jump": '<circle fill="#fff" cx="53" cy="17" r="10"/><g fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M49 34L44 56M49 35L33 30 24 12M50 35L67 36 80 18M44 56L63 58 60 76M44 56L32 70 14 68"/></g><g fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round"><path d="M40 78v12M52 82v13M28 82v8"/></g>',
 	"crouch": '<circle fill="#fff" cx="58" cy="20" r="10"/><g fill="none" stroke="#fff" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"><path d="M50 37L36 59l28 3-6 24h14M36 59L26 84H12M52 40l12 12 18-3"/></g>',

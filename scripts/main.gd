@@ -179,7 +179,7 @@ func _build_menu() -> void:
 	home_box = VBoxContainer.new()
 	home_box.add_theme_constant_override("separation", 10)
 	main_box.add_child(home_box)
-	home_box.add_child(_menu_btn("O'YNASH  (botlarga qarshi)", Color(0.2, 0.7, 0.3), _start_offline, 64))
+	home_box.add_child(_menu_btn("O'YNASH  (botlarga qarshi)", Color(0.2, 0.7, 0.3), _show_maps.bind(_start_offline), 64))
 	home_box.add_child(_menu_btn("KO'P O'YINCHI  (Wi-Fi / hotspot)", Color(1.0, 0.55, 0.15), _show_mp, 64))
 	home_box.add_child(_menu_btn("SOZLAMALAR", Color(0.35, 0.55, 0.95), _open_settings, 64))
 	home_box.add_child(_menu_btn("CHIQISH", Color(0.8, 0.25, 0.25), func(): get_tree().quit(), 50))
@@ -195,8 +195,13 @@ func _build_menu() -> void:
 	var back := _btn("< ORQAGA", Color(0.3, 0.3, 0.38), _show_home, 42)
 	back.custom_minimum_size = Vector2(140, 42)
 	back.add_theme_font_size_override("font_size", 17)
+	back.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	mp_head.add_child(back)
-	mp_head.add_child(_lbl("KO'P O'YINCHI", 24, Color(1.0, 0.55, 0.15)))
+	var mp_title := _lbl("KO'P O'YINCHI", 24, Color(1.0, 0.55, 0.15))
+	mp_title.autowrap_mode = TextServer.AUTOWRAP_OFF
+	mp_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mp_title.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	mp_head.add_child(mp_title)
 	mp_box.add_child(_lbl("1. SERVER OCHISH", 16, Color(0.6, 0.7, 0.8)))
 	var srv_row := HBoxContainer.new()
 	srv_row.add_theme_constant_override("separation", 8)
@@ -234,7 +239,7 @@ func _build_menu() -> void:
 	right.add_child(lobby_box)
 	lobby_label = _lbl("", 19)
 	lobby_box.add_child(lobby_label)
-	start_btn = _btn("O'YINNI BOSHLASH", Color(0.15, 0.6, 0.25), _on_start, 56)
+	start_btn = _btn("O'YINNI BOSHLASH", Color(0.15, 0.6, 0.25), _show_maps.bind(_on_start), 56)
 	lobby_box.add_child(start_btn)
 	lobby_box.add_child(_btn("BEKOR QILISH", Color(0.5, 0.2, 0.2), func(): back_to_menu(""), 44))
 
@@ -458,6 +463,8 @@ func _update_lobby() -> void:
 
 
 func _on_start() -> void:
+	if not hosting or (mode == "1v1" and peers.is_empty()):
+		return
 	if not hosting:
 		return
 	var pc := {1: char_id}
@@ -465,7 +472,7 @@ func _on_start() -> void:
 		pc[k] = peers[k]
 	var setup := make_setup(pc, mode)
 	multiplayer.multiplayer_peer.refuse_new_connections = true
-	rpc("net_begin", setup, mode)
+	rpc("net_begin", setup, mode, Arena.map_id)
 	launch(setup, mode)
 
 
@@ -512,15 +519,17 @@ func net_hello(ch: int) -> void:
 	peers[multiplayer.get_remote_sender_id()] = ch
 	_update_lobby()
 	if mode == "1v1":
-		get_tree().create_timer(0.8).timeout.connect(_on_start)
+		get_tree().create_timer(0.8).timeout.connect(_show_maps.bind(_on_start))
 
 
 @rpc("any_peer", "call_remote", "reliable")
-func net_begin(setup: Array, m: String) -> void:
+func net_begin(setup: Array, m: String, map: int) -> void:
+	Arena.map_id = clampi(map, 0, Arena.MAP_NAMES.size() - 1)
 	launch(setup, m)
 
 
 func launch(setup: Array, m: String) -> void:
+	_close_maps()
 	in_lobby = false
 	menu_root.visible = false
 	if game != null:
@@ -539,6 +548,7 @@ func launch(setup: Array, m: String) -> void:
 
 
 func back_to_menu(msg: String) -> void:
+	_close_maps()
 	if game != null:
 		remove_child(game)
 		game.queue_free()
@@ -552,3 +562,82 @@ func back_to_menu(msg: String) -> void:
 	_show_home()
 	lobby_box.visible = false
 	_set_status(msg if msg != "" else "Server qidirilmoqda...")
+
+
+# ---------------------------------------------------------------- xarita tanlash
+var map_picker: Control
+
+
+func _close_maps() -> void:
+	if map_picker != null:
+		map_picker.queue_free()
+		map_picker = null
+
+
+func _show_maps(start: Callable) -> void:
+	_close_maps()
+	var dim := ColorRect.new()
+	dim.color = Color(0.05, 0.06, 0.09, 0.97)
+	menu_root.add_child(dim)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	map_picker = dim
+	var center := CenterContainer.new()
+	dim.add_child(center)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 16)
+	center.add_child(vb)
+	var title := _lbl("XARITANI TANLANG", 34)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vb.add_child(title)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 24)
+	vb.add_child(row)
+	var chosen := Arena.map_id
+	for i in Arena.MAP_NAMES.size():
+		var card := VBoxContainer.new()
+		row.add_child(card)
+		var view := _map_preview(i)
+		card.add_child(view)
+		var pick := func() -> void:
+			Arena.map_id = i
+			_close_maps()
+			start.call()
+		card.add_child(_btn(Arena.MAP_NAMES[i], Color(0.15, 0.6, 0.25), pick, 60))
+		view.gui_input.connect(func(e: InputEvent) -> void:
+			if e is InputEventMouseButton and e.pressed and e.button_index == MOUSE_BUTTON_LEFT:
+				pick.call())
+	Arena.map_id = chosen
+	vb.add_child(_btn("ORQAGA", Color(0.8, 0.25, 0.25), _close_maps, 50))
+
+
+# xaritaning haqiqiy 3D ko'rinishi: bir marta chiziladi, keyin muzlatiladi
+func _map_preview(id: int) -> TextureRect:
+	var view := TextureRect.new()
+	view.custom_minimum_size = Vector2(360, 240)
+	view.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	view.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	var sv := SubViewport.new()
+	sv.size = Vector2i(480, 320)
+	sv.own_world_3d = true
+	sv.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	view.add_child(sv)
+	var world := Node3D.new()
+	sv.add_child(world)
+	Arena.map_id = id
+	Arena.build(world)
+	for c in world.get_children():
+		if c is WorldEnvironment:
+			c.environment.fog_enabled = false
+		elif c is CPUParticles3D:
+			c.visible = false
+	var cam := Camera3D.new()
+	cam.fov = 40.0
+	sv.add_child(cam)
+	cam.look_at_from_position(Vector3(0, 75, 62), Vector3(0, 0, 3))
+	cam.current = true
+	view.texture = sv.get_texture()
+	get_tree().create_timer(0.6).timeout.connect(func() -> void:
+		if is_instance_valid(sv):
+			sv.render_target_update_mode = SubViewport.UPDATE_DISABLED)
+	return view

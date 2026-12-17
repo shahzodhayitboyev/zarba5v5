@@ -159,6 +159,16 @@ func end_match(win: bool) -> void:
 	over = true
 	over_win = win
 	over_t = 0.0
+	board_open = false
+	wheel_open = false
+	Engine.time_scale = SLOWMO
+
+
+const SLOWMO := 0.4
+const RESULT_DELAY := 3.0
+
+
+var _redraw_t := 0.0
 
 
 func _process(delta: float) -> void:
@@ -172,12 +182,18 @@ func _process(delta: float) -> void:
 	kill_t = maxf(0.0, kill_t - delta)
 	streak_t = maxf(0.0, streak_t - delta)
 	if over:
-		over_t += delta
+		over_t += delta / Engine.time_scale  # haqiqiy soniya
+		if over_t >= RESULT_DELAY:
+			Engine.time_scale = 1.0
 	for f in feed:
 		f[1] -= delta
 	while feed.size() > 0 and feed[0][1] <= 0.0:
 		feed.pop_front()
-	queue_redraw()
+	# past sifatda HUD sekundiga ~30 marta chiziladi (protsessor tejaladi)
+	_redraw_t += delta
+	if over or Arena.quality > 0 or _redraw_t >= 0.03:
+		_redraw_t = 0.0
+		queue_redraw()
 
 
 # ---------------------------------------------------------------- layout
@@ -227,6 +243,7 @@ func _input(e: InputEvent) -> void:
 		elif e is InputEventKey and e.pressed and not e.echo:
 			match e.keycode:
 				KEY_R: game.local.start_reload()
+				KEY_V: GameSettings.third_person = not GameSettings.third_person
 				KEY_TAB: board_open = not board_open
 				KEY_T:
 					if game.local.alive:
@@ -246,7 +263,7 @@ func _input(e: InputEvent) -> void:
 
 func _down(idx: int, p: Vector2) -> void:
 	if over:
-		if over_t > 1.5:
+		if over_t > RESULT_DELAY + 1.5:
 			game.exit_requested.emit()
 		return
 	var s = _vp()
@@ -300,6 +317,8 @@ func _down(idx: int, p: Vector2) -> void:
 					wheel_sel = -1
 				"scope":
 					game.local.toggle_zoom()
+				"view":
+					GameSettings.third_person = not GameSettings.third_person
 				"crouch":
 					game.local.toggle_crouch()
 				"settings":
@@ -375,7 +394,17 @@ func _draw() -> void:
 		return
 	var a: Actor = game.local
 	var s = _vp()
-	draw_texture_rect(vig, Rect2(Vector2.ZERO, s), false)
+	if over:
+		nade_mode = false
+		nade_aiming = false
+		a.update_nade_view(false)
+		if over_t < RESULT_DELAY:
+			_draw_victory(s)
+		else:
+			_draw_board(a, s)
+		return
+	if Arena.quality > 0:
+		draw_texture_rect(vig, Rect2(Vector2.ZERO, s), false)
 	if hurt_t > 0.0:
 		draw_rect(Rect2(Vector2.ZERO, s), Color(1, 0, 0, hurt_t * 0.5))
 	if not a.alive and not over:
@@ -403,9 +432,9 @@ func _draw() -> void:
 				draw_line(cc + d1 * 14.0, cc + d1 * 24.0, Color(1, 0.8, 0.2) if hit_head else Color.WHITE, 3.0)
 	elif a.alive:
 		var ccol = Color(1, 0.2, 0.2) if hit_t > 0.0 else Color(1, 1, 1, 0.85)
-		var gap = 7.0 + (6.0 if hit_t > 0.0 else 0.0)
+		var gap = 5.0 + (6.0 if hit_t > 0.0 else 0.0)
 		for d in [Vector2.LEFT, Vector2.RIGHT, Vector2.UP, Vector2.DOWN]:
-			draw_line(cc + d * gap, cc + d * (gap + 11.0), ccol, 2.5)
+			draw_line(cc + d * gap, cc + d * (gap + 7.0), ccol, 1.5)
 		if hit_t > 0.0:
 			var hc = Color(1, 0.8, 0.2) if hit_head else Color(1, 1, 1)
 			for d2 in [Vector2(1, 1), Vector2(-1, 1), Vector2(1, -1), Vector2(-1, -1)]:
@@ -470,7 +499,8 @@ func _close_rect(win: Rect2) -> Rect2:
 
 # 10 ta o'yinchining hammasi bitta ro'yxatda, eng ko'p o'ldirgan tepada
 func _draw_board(a: Actor, s: Vector2) -> void:
-	var win := _board_rect(s)
+	var win := Rect2(Vector2.ZERO, s) if over else _board_rect(s)
+	var fx := win.size.x / 860.0
 	var x := win.position.x
 	var y := win.position.y
 	var gold := Color(1, 0.9, 0.5)
@@ -492,50 +522,65 @@ func _draw_board(a: Actor, s: Vector2) -> void:
 		draw_line(cr.position + Vector2(14, 14), cr.end - Vector2(14, 14), Color.WHITE, 4.0)
 		draw_line(Vector2(cr.end.x - 14, cr.position.y + 14), Vector2(cr.position.x + 14, cr.end.y - 14), Color.WHITE, 4.0)
 	var cols := [["KILL", 480.0], ["O'LIM", 570.0], ["ASSIST", 660.0], ["KD", 755.0]]
-	_txt("#", Vector2(x + 28.0, y + 134.0), 17, gold)
-	_txt("O'YINCHI", Vector2(x + 80.0, y + 134.0), 17, gold)
+	_txt("#", Vector2(x + 28.0 * fx, y + 134.0), 17, gold)
+	_txt("O'YINCHI", Vector2(x + 80.0 * fx, y + 134.0), 17, gold)
 	for col in cols:
-		_txt(col[0], Vector2(x + col[1], y + 134.0), 17, gold, 80, HORIZONTAL_ALIGNMENT_CENTER)
+		_txt(col[0], Vector2(x + col[1] * fx, y + 134.0), 17, gold, 80, HORIZONTAL_ALIGNMENT_CENTER)
 	var list: Array = game.actors.values()
 	list.sort_custom(func(p: Actor, q: Actor) -> bool: return p.kills > q.kills if p.kills != q.kills else p.deaths < q.deaths)
 	var ry := y + 146.0
+	var rh := 44.0
+	var fs := 20
+	if over:
+		rh = minf(64.0, (win.size.y - 196.0) / maxf(1.0, list.size()))
+		fs = int(rh * 0.55)
 	for n in list.size():
 		var o: Actor = list[n]
-		var row := Rect2(x + 12.0, ry, win.size.x - 24.0, 40)
+		var row := Rect2(x + 12.0, ry, win.size.x - 24.0, rh - 4.0)
 		draw_rect(row, Color(Actor.tcol(o.team), 0.32))
-		draw_rect(Rect2(row.position, Vector2(6, 40)), Actor.tcol(o.team))
+		draw_rect(Rect2(row.position, Vector2(6, rh - 4.0)), Actor.tcol(o.team))
 		if o == a:
 			draw_rect(row, Color(1, 0.8, 0.25), false, 3.0)
-		_txt(str(n + 1), Vector2(x + 28.0, ry + 28.0), 20, Color.WHITE)
-		_txt(o.display_name, Vector2(x + 80.0, ry + 28.0), 20, Color.WHITE)
+		_txt(str(n + 1), Vector2(x + 28.0 * fx, ry + rh * 0.64), fs, Color.WHITE)
+		_txt(o.display_name, Vector2(x + 80.0 * fx, ry + rh * 0.64), fs, Color.WHITE)
 		var vals := [str(o.kills), str(o.deaths), str(o.assists), "%.1f" % (float(o.kills) / maxf(1.0, o.deaths))]
 		for m in 4:
-			_txt(vals[m], Vector2(x + cols[m][1], ry + 28.0), 20, Color.WHITE, 80, HORIZONTAL_ALIGNMENT_CENTER)
-		ry += 44.0
-	if over and over_t > 1.5:
+			_txt(vals[m], Vector2(x + cols[m][1] * fx, ry + rh * 0.64), fs, Color.WHITE, 80, HORIZONTAL_ALIGNMENT_CENTER)
+		ry += rh
+	if over and over_t > RESULT_DELAY + 1.5:
 		_txt("Menyuga qaytish uchun ekranni bosing", Vector2(x, win.end.y - 16.0), 20, Color(1, 1, 1, 0.8), win.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+
+
+# o'yin tugagach 3 soniya: sekin harakat va katta yozuv
+func _draw_victory(s: Vector2) -> void:
+	var k := clampf(over_t / 0.5, 0.0, 1.0)
+	var col := Color(1.0, 0.82, 0.25) if over_win else Color(1.0, 0.32, 0.28)
+	draw_rect(Rect2(Vector2.ZERO, s), Color(0, 0, 0, 0.35 * k))
+	var band := 190.0 * k
+	draw_rect(Rect2(0, s.y * 0.5 - band * 0.5, s.x, band), Color(0, 0, 0, 0.55))
+	for y in [-0.5, 0.5]:
+		draw_line(Vector2(0, s.y * 0.5 + band * y), Vector2(s.x, s.y * 0.5 + band * y), col, 3.0)
+	var fs := int(lerpf(180.0, 110.0, ease(k, 0.3)))
+	_txt("G'ALABA!" if over_win else "MAG'LUBIYAT", Vector2(0, s.y * 0.5 + fs * 0.35), fs, Color(col, k), s.x, HORIZONTAL_ALIGNMENT_CENTER)
 
 
 func _draw_holo(cc: Vector2) -> void:
 	var red := Color(1, 0.16, 0.1)
-	draw_arc(cc, 22.0, 0, TAU, 72, Color(red, 0.18), 6.0, true)
-	draw_arc(cc, 22.0, 0, TAU, 72, red, 1.8, true)
-	for d in [Vector2.LEFT, Vector2.RIGHT, Vector2.UP, Vector2.DOWN]:
-		draw_line(cc + d * 18.0, cc + d * 27.0, red, 1.8, true)
-	draw_circle(cc, 5.0, Color(red, 0.3))
-	draw_circle(cc, 2.0, red)
+	draw_arc(cc, 11.0, 0, TAU, 48, red, 1.0, true)
+	for d in [Vector2.LEFT, Vector2.RIGHT, Vector2.DOWN]:
+		draw_line(cc + d * 11.0, cc + d * 15.0, red, 1.0, true)
+	draw_circle(cc, 1.3, red)
 
 
 func _draw_chevron(cc: Vector2) -> void:
 	var col := Color(0.25, 1.0, 0.35)
-	var pts := PackedVector2Array([cc + Vector2(-11, 12), cc, cc + Vector2(11, 12)])
-	draw_polyline(pts, Color(0, 0, 0, 0.6), 5.0, true)
-	draw_polyline(pts, col, 2.5, true)
-	draw_line(cc + Vector2(0, 20), cc + Vector2(0, 62), col, 2.0, true)
-	for n in range(1, 4):
-		var w := 16.0 - 3.0 * n
-		var y := 16.0 + 14.0 * n
-		draw_line(cc + Vector2(-w, y), cc + Vector2(w, y), col, 1.5, true)
+	var pts := PackedVector2Array([cc + Vector2(-5, 6), cc, cc + Vector2(5, 6)])
+	draw_polyline(pts, col, 1.2, true)
+	draw_line(cc + Vector2(0, 10), cc + Vector2(0, 28), col, 1.0, true)
+	for n in range(1, 3):
+		var w := 7.0 - 2.0 * n
+		var y := 10.0 + 8.0 * n
+		draw_line(cc + Vector2(-w, y), cc + Vector2(w, y), col, 1.0, true)
 
 
 func _draw_sniper_scope(s: Vector2) -> void:
@@ -578,10 +623,10 @@ func _draw_marks(a: Actor, s: Vector2) -> void:
 			m.pos = t.global_position + Vector3(0, 2.2, 0)
 		var col = Color(1, 0.2, 0.15) if m.target >= 0 else Color(1, 0.85, 0.1)
 		var p = s * 0.5
-		if a.cam.is_position_behind(m.pos):
+		if a.view_cam().is_position_behind(m.pos):
 			p = Vector2(s.x * 0.5, s.y - 40.0)
 		else:
-			p = a.cam.unproject_position(m.pos).clamp(Vector2(30, 30), s - Vector2(30, 60))
+			p = a.view_cam().unproject_position(m.pos).clamp(Vector2(30, 30), s - Vector2(30, 60))
 		draw_colored_polygon(PackedVector2Array([p + Vector2(0, -16), p + Vector2(12, 0), p + Vector2(0, 16), p + Vector2(-12, 0)]), col)
 		var label = "DUSHMAN" if m.target >= 0 else "METKA"
 		_txt("%s %dm" % [label, int(a.global_position.distance_to(m.pos))], p + Vector2(-70, 36), 16, col, 140.0, HORIZONTAL_ALIGNMENT_CENTER)
@@ -592,7 +637,7 @@ func _draw_nade_path(a: Actor, s: Vector2) -> void:
 		_txt("BEKOR QILINDI - qo'yib yuboring", Vector2(0, s.y * 0.62), 24, Color(1, 1, 1), s.x, HORIZONTAL_ALIGNMENT_CENTER)
 		return
 	var path: Array = game.nade_path(a.nade_origin(), a.nade_velocity())
-	var cam: Camera3D = a.cam
+	var cam: Camera3D = a.view_cam()
 	for i in range(1, path.size()):
 		if cam.is_position_behind(path[i - 1]) or cam.is_position_behind(path[i]):
 			continue
@@ -619,7 +664,7 @@ func _draw_controls(a: Actor) -> void:
 			var ammo := "%d / %d" % [a.ammo[a.wpn], Actor.W[a.wpn].mag] if a.wpn != 3 else "--"
 			Icons.draw_panel(self, k, c, r, a.wpn, ammo, total_kills, "QAYTA YUKLANMOQDA..." if a.reload_t > 0.0 else "")
 			continue
-		var on = active.has(k) or (k == "crouch" and a.crouched)
+		var on = active.has(k) or (k == "crouch" and a.crouched) or (k == "view" and GameSettings.third_person)
 		var fill = Color(1, 0.3, 0.2, 0.45) if k == "fire" else Color(1, 1, 1, 0.18)
 		if on:
 			fill = Color(1, 1, 1, 0.45)
@@ -658,12 +703,13 @@ func _draw_minimap(a: Actor) -> void:
 		draw_rect(Rect2(p0, p1 - p0).abs(), col)
 	area.call(Rect2(-16, 24.5, 32, 11), Color(Actor.tcol(0), 0.45))
 	area.call(Rect2(-16, -35.5, 32, 11), Color(Actor.tcol(1), 0.45))
-	area.call(Rect2(-3, -37, 6, 74), Color(1, 1, 1, 0.12))
-	area.call(Rect2(-37, -2.5, 74, 5), Color(1, 1, 1, 0.12))
-	area.call(Rect2(-7, -5, 14, 10), Color(1.0, 0.85, 0.3, 0.3))
+	if Arena.map_id == 0:
+		area.call(Rect2(-3, -37, 6, 74), Color(1, 1, 1, 0.12))
+		area.call(Rect2(-37, -2.5, 74, 5), Color(1, 1, 1, 0.12))
+		area.call(Rect2(-7, -5, 14, 10), Color(1.0, 0.85, 0.3, 0.3))
 	for it in Arena.map_items:
 		area.call(it[0], (it[1] as Color).lightened(0.2))
-	for lb in [["BIZ" if a.team == 0 else "DUSHMAN", Vector3(0, 0, 31)], ["BIZ" if a.team == 1 else "DUSHMAN", Vector3(0, 0, -30)], ["BINO", Vector3(0, 0, 0)]]:
+	for lb in [["BIZ" if a.team == 0 else "DUSHMAN", Vector3(0, 0, 31)], ["BIZ" if a.team == 1 else "DUSHMAN", Vector3(0, 0, -30)], ["BINO" if Arena.map_id == 0 else ("PORT" if Arena.map_id == 1 else "QISHLOQ"), Vector3(0, 0, 0)]]:
 		var lp: Vector2 = f.call(lb[1])
 		_txt(lb[0], lp + Vector2(-40, 5), 14, Color.WHITE, 80.0, HORIZONTAL_ALIGNMENT_CENTER)
 	_txt(("KO'K" if a.team == 1 else "QIZIL") + " jamoa: " + Arena.zone_name(a.global_position), org + Vector2(0, sz + 20.0), 18, Color(1, 0.9, 0.5))
